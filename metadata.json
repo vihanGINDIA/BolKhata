@@ -1,0 +1,6 @@
+{
+  "name": "BolKhata",
+  "description": "Fast Hinglish voice ledger for Indian shopkeepers and kirana store owners to track daily cash and udhaar sales.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}
