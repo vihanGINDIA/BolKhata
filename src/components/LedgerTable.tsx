@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Pencil, Trash2, MessageCircle, Check, Search } from 'lucide-react';
+import { Pencil, Trash2, MessageCircle, Check, Search, X } from 'lucide-react';
 import { LedgerEntry, PaymentType } from '../types/ledger';
 import { buildWhatsAppReminder, formatEntryTime, formatINR } from '../utils/hinglishParser';
 
@@ -9,18 +9,27 @@ interface LedgerTableProps {
   entries: LedgerEntry[];
   filter: LedgerFilter;
   onFilterChange: (filter: LedgerFilter) => void;
+  searchQuery: string;
+  onSearchChange: (query: string) => void;
+  highlightedCustomer: string | null;
+  onClearHighlight: () => void;
   onEdit: (entry: LedgerEntry) => void;
   onDelete: (id: string) => void;
+  shopName?: string;
 }
 
 export function LedgerTable({
   entries,
   filter,
   onFilterChange,
+  searchQuery,
+  onSearchChange,
+  highlightedCustomer,
+  onClearHighlight,
   onEdit,
   onDelete,
+  shopName,
 }: LedgerTableProps) {
-  const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const udhaarCount = entries.filter((e) => e.paymentType === 'Udhaar').length;
@@ -38,16 +47,22 @@ export function LedgerTable({
     );
   });
 
+  const highlightedBalance = highlightedCustomer
+    ? entries
+        .filter(
+          (e) =>
+            e.paymentType === 'Udhaar' &&
+            e.amount > 0 &&
+            e.customerName.toLowerCase().includes(highlightedCustomer.toLowerCase())
+        )
+        .reduce((sum, e) => sum + e.amount, 0)
+    : 0;
+
   const handleCopyReminder = async (entry: LedgerEntry) => {
-    const text = buildWhatsAppReminder(entry);
+    const text = buildWhatsAppReminder(entry, shopName);
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedId(entry.id);
-      window.setTimeout(() => {
-        setCopiedId((current) => (current === entry.id ? null : current));
-      }, 2200);
     } catch {
-      // Fallback copy via temporary textarea
       const textarea = document.createElement('textarea');
       textarea.value = text;
       textarea.style.position = 'fixed';
@@ -56,11 +71,11 @@ export function LedgerTable({
       textarea.select();
       document.execCommand('copy');
       document.body.removeChild(textarea);
-      setCopiedId(entry.id);
-      window.setTimeout(() => {
-        setCopiedId((current) => (current === entry.id ? null : current));
-      }, 2200);
     }
+    setCopiedId(entry.id);
+    window.setTimeout(() => {
+      setCopiedId((current) => (current === entry.id ? null : current));
+    }, 2200);
   };
 
   return (
@@ -103,13 +118,35 @@ export function LedgerTable({
           <input
             type="search"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Search name or item..."
             aria-label="Search ledger entries"
             className="w-full min-h-[40px] pl-9 pr-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
           />
         </div>
       </div>
+
+      {/* Highlighted Voice Query Customer Banner */}
+      {highlightedCustomer && (
+        <div className="px-4 sm:px-6 py-3 bg-amber-50/70 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+          <div className="flex items-center gap-2 text-slate-800">
+            <span className="font-semibold">{highlightedCustomer}</span>
+            <span aria-hidden="true">·</span>
+            <span>Pending Udhaar Balance:</span>
+            <span className="font-mono tabular-nums font-bold text-amber-800">
+              {formatINR(highlightedBalance)}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClearHighlight}
+            className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[32px] rounded-md border border-amber-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Clear Filter</span>
+          </button>
+        </div>
+      )}
 
       {/* Empty State */}
       {filteredEntries.length === 0 ? (
@@ -122,12 +159,13 @@ export function LedgerTable({
               ? 'Tap the microphone above or click a sample phrase to log your first sale.'
               : 'Try clearing the search box or switching to the All tab.'}
           </p>
-          {(filter !== 'All' || searchQuery.trim()) && (
+          {(filter !== 'All' || searchQuery.trim() || highlightedCustomer) && (
             <button
               type="button"
               onClick={() => {
                 onFilterChange('All');
-                setSearchQuery('');
+                onSearchChange('');
+                onClearHighlight();
               }}
               className="mt-4 px-4 py-2 min-h-[40px] rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
@@ -151,7 +189,15 @@ export function LedgerTable({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredEntries.map((entry) => (
-                  <tr key={entry.id} className="hover:bg-slate-50/70 transition-colors">
+                  <tr
+                    key={entry.id}
+                    className={`transition-colors ${
+                      highlightedCustomer &&
+                      entry.customerName.toLowerCase().includes(highlightedCustomer.toLowerCase())
+                        ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                        : 'hover:bg-slate-50/70'
+                    }`}
+                  >
                     <td className="py-3.5 pl-6 pr-3 align-top">
                       <div className="font-semibold text-sm text-slate-900">
                         {entry.customerName}
@@ -184,7 +230,7 @@ export function LedgerTable({
                     </td>
                     <td className="py-3.5 pl-3 pr-6 align-top text-right whitespace-nowrap">
                       <div className="inline-flex items-center justify-end gap-1.5">
-                        {entry.paymentType === 'Udhaar' && (
+                        {entry.paymentType === 'Udhaar' && entry.amount > 0 && (
                           <button
                             type="button"
                             onClick={() => handleCopyReminder(entry)}
@@ -237,7 +283,15 @@ export function LedgerTable({
           {/* Mobile Touch-Friendly List */}
           <div className="md:hidden divide-y divide-slate-100">
             {filteredEntries.map((entry) => (
-              <div key={entry.id} className="p-4 space-y-2.5">
+              <div
+                key={entry.id}
+                className={`p-4 space-y-2.5 ${
+                  highlightedCustomer &&
+                  entry.customerName.toLowerCase().includes(highlightedCustomer.toLowerCase())
+                    ? 'bg-amber-50/40'
+                    : ''
+                }`}
+              >
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-semibold text-slate-900">{entry.customerName}</h3>
@@ -266,7 +320,7 @@ export function LedgerTable({
                 <p className="text-sm text-slate-700">{entry.items}</p>
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {entry.paymentType === 'Udhaar' && (
+                  {entry.paymentType === 'Udhaar' && entry.amount > 0 && (
                     <button
                       type="button"
                       onClick={() => handleCopyReminder(entry)}

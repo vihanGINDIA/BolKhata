@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Mic, MicOff, CornerDownLeft, Volume2, AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react';
+import {
+  Mic,
+  MicOff,
+  CornerDownLeft,
+  Volume2,
+  AlertCircle,
+  CheckCircle2,
+  RefreshCw,
+  Radio,
+  Undo2,
+  Search,
+} from 'lucide-react';
 import { DEMO_SAMPLE_PHRASES } from '../data/sampleEntries';
 import { LedgerEntry, VoiceStatus } from '../types/ledger';
 import { formatINR, parseHinglishTranscript } from '../utils/hinglishParser';
@@ -55,40 +66,112 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
-interface VoiceConsoleProps {
-  entries: LedgerEntry[];
-  onProcessTranscript: (transcript: string) => { ok: boolean; kind: 'create' | 'correction'; message: string };
+export interface ProcessTranscriptOutcome {
+  ok: boolean;
+  kind: 'create' | 'correction' | 'repayment' | 'query' | 'unrecognized';
+  message: string;
 }
 
-export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps) {
+export interface UndoBannerInfo {
+  id: string;
+  message: string;
+}
+
+interface VoiceConsoleProps {
+  entries: LedgerEntry[];
+  onProcessTranscript: (transcript: string) => ProcessTranscriptOutcome;
+  undoBanner: UndoBannerInfo | null;
+  onUndo: () => void;
+  warningToast: string | null;
+  onDismissWarning: () => void;
+  defaultLang?: SpeechLang;
+}
+
+const COUNTER_MODE_PAUSE_MS = 1500;
+
+export function VoiceConsole({
+  entries,
+  onProcessTranscript,
+  undoBanner,
+  onUndo,
+  warningToast,
+  onDismissWarning,
+  defaultLang = 'en-IN',
+}: VoiceConsoleProps) {
   const [transcript, setTranscript] = useState('');
-  const [speechLang, setSpeechLang] = useState<SpeechLang>('en-IN');
+  const [speechLang, setSpeechLang] = useState<SpeechLang>(defaultLang);
   const [isListening, setIsListening] = useState(false);
+  const [counterMode, setCounterMode] = useState(false);
   const [status, setStatus] = useState<VoiceStatus>({ state: 'idle' });
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const clearStatusTimerRef = useRef<number | null>(null);
-  const latestEntriesRef = useRef<LedgerEntry[]>(entries);
+  const pauseCommitTimerRef = useRef<number | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
+
+  const counterModeRef = useRef(false);
+  const keepListeningRef = useRef(false);
+  const speechLangRef = useRef<SpeechLang>(speechLang);
+  const committedResultIndexRef = useRef(0);
+  const bufferedTextRef = useRef('');
+  const onProcessRef = useRef(onProcessTranscript);
 
   useEffect(() => {
-    latestEntriesRef.current = entries;
-  }, [entries]);
+    setSpeechLang(defaultLang);
+    speechLangRef.current = defaultLang;
+  }, [defaultLang]);
+
+  useEffect(() => {
+    counterModeRef.current = counterMode;
+  }, [counterMode]);
+
+  useEffect(() => {
+    speechLangRef.current = speechLang;
+  }, [speechLang]);
+
+  useEffect(() => {
+    onProcessRef.current = onProcessTranscript;
+  }, [onProcessTranscript]);
 
   const speechSupported = useMemo(() => getSpeechRecognitionCtor() !== null, []);
   const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
 
-  const scheduleIdleReset = (ms = 3600) => {
+  const scheduleIdleReset = (ms = 3200) => {
     if (clearStatusTimerRef.current) {
       window.clearTimeout(clearStatusTimerRef.current);
     }
     clearStatusTimerRef.current = window.setTimeout(() => {
-      setStatus((prev) => (prev.state === 'saved' || prev.state === 'updated' ? { state: 'idle' } : prev));
+      setStatus((prev) => {
+        if (prev.state === 'saved' || prev.state === 'updated' || prev.state === 'query') {
+          return counterModeRef.current && keepListeningRef.current
+            ? { state: 'listening', message: 'Counter Mode ready — speak next customer...' }
+            : { state: 'idle' };
+        }
+        return prev;
+      });
     }, ms);
+  };
+
+  const clearPauseTimer = () => {
+    if (pauseCommitTimerRef.current) {
+      window.clearTimeout(pauseCommitTimerRef.current);
+      pauseCommitTimerRef.current = null;
+    }
+  };
+
+  const clearRestartTimer = () => {
+    if (restartTimerRef.current) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
   };
 
   useEffect(() => {
     return () => {
+      keepListeningRef.current = false;
+      clearPauseTimer();
+      clearRestartTimer();
       if (clearStatusTimerRef.current) {
         window.clearTimeout(clearStatusTimerRef.current);
       }
@@ -107,27 +190,53 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
     return parseHinglishTranscript(transcript, entries);
   }, [transcript, entries]);
 
-  const handleSubmitTranscript = (textToProcess?: string) => {
-    const value = (textToProcess ?? transcript).trim();
-    if (!value) return;
-
-    const result = onProcessTranscript(value);
+  const applyOutcomeStatus = (result: ProcessTranscriptOutcome) => {
     if (result.ok) {
       setTranscript('');
-      setStatus({
-        state: result.kind === 'correction' ? 'updated' : 'saved',
-        message: result.message,
-      });
+      if (result.kind === 'query') {
+        setStatus({ state: 'query', message: result.message });
+      } else if (result.kind === 'correction' || result.kind === 'repayment') {
+        setStatus({ state: 'updated', message: result.message });
+      } else {
+        setStatus({ state: 'saved', message: result.message });
+      }
       scheduleIdleReset();
+    } else if (result.kind === 'unrecognized') {
+      setTranscript('');
+      setStatus(
+        counterModeRef.current && keepListeningRef.current
+          ? { state: 'listening', message: 'Counter Mode ready — speak next customer...' }
+          : { state: 'idle' }
+      );
     } else {
-      setStatus({
-        state: 'error',
-        message: result.message,
-      });
+      setStatus({ state: 'error', message: result.message });
     }
   };
 
-  const stopListening = () => {
+  const handleSubmitTranscript = (textToProcess?: string) => {
+    const value = (textToProcess ?? transcript).trim();
+    if (!value) return;
+    const result = onProcessRef.current(value);
+    applyOutcomeStatus(result);
+  };
+
+  const flushCounterBuffer = () => {
+    clearPauseTimer();
+    const pending = bufferedTextRef.current.trim();
+    if (!pending) return;
+    bufferedTextRef.current = '';
+    const result = onProcessRef.current(pending);
+    applyOutcomeStatus(result);
+  };
+
+  const stopListening = (disableCounter = false) => {
+    keepListeningRef.current = false;
+    clearPauseTimer();
+    clearRestartTimer();
+    if (disableCounter) {
+      counterModeRef.current = false;
+      setCounterMode(false);
+    }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -136,11 +245,15 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
       }
     }
     setIsListening(false);
+    setStatus({ state: 'idle' });
   };
 
-  const startListening = () => {
+  const startListening = (continuousOverride?: boolean) => {
     const SpeechRec = getSpeechRecognitionCtor();
     if (!SpeechRec) {
+      setCounterMode(false);
+      counterModeRef.current = false;
+      keepListeningRef.current = false;
       setStatus({
         state: 'error',
         message:
@@ -149,6 +262,11 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
       inputRef.current?.focus();
       return;
     }
+
+    const useCounterMode = continuousOverride ?? counterModeRef.current;
+    keepListeningRef.current = true;
+    clearPauseTimer();
+    clearRestartTimer();
 
     if (recognitionRef.current) {
       try {
@@ -159,68 +277,112 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
     }
 
     const recognition = new SpeechRec();
-    recognition.lang = speechLang;
-    recognition.continuous = false;
+    recognition.lang = speechLangRef.current;
+    recognition.continuous = useCounterMode;
     recognition.interimResults = true;
     recognition.maxAlternatives = 1;
 
-    let finalBuffer = '';
+    committedResultIndexRef.current = 0;
+    bufferedTextRef.current = '';
+    let singleTurnFinalBuffer = '';
 
     recognition.onstart = () => {
       setIsListening(true);
       setStatus({
         state: 'listening',
-        message: speechLang === 'hi-IN' ? 'Listening (Hindi)... बोलिए' : 'Listening (Hinglish)... Speak now',
+        message: useCounterMode
+          ? 'Counter Mode active — speak naturally, auto-logs after 1.5s pause'
+          : speechLangRef.current === 'hi-IN'
+            ? 'Listening (Hindi)... बोलिए'
+            : 'Listening (Hinglish)... Speak now',
       });
     };
 
     recognition.onresult = (event: SpeechRecognitionEventLike) => {
+      if (counterModeRef.current) {
+        // Collect everything from committedResultIndexRef onward as current utterance
+        const pieces: string[] = [];
+        let latestFinalIdx = committedResultIndexRef.current;
+
+        for (let i = committedResultIndexRef.current; i < event.results.length; i++) {
+          const res = event.results[i];
+          const text = res[0]?.transcript?.trim();
+          if (text) {
+            pieces.push(text);
+          }
+          if (res.isFinal) {
+            latestFinalIdx = i + 1;
+          }
+        }
+
+        const utterance = pieces.join(' ').trim();
+        bufferedTextRef.current = utterance;
+        setTranscript(utterance);
+
+        if (utterance) {
+          clearPauseTimer();
+          pauseCommitTimerRef.current = window.setTimeout(() => {
+            committedResultIndexRef.current = Math.max(
+              committedResultIndexRef.current,
+              latestFinalIdx
+            );
+            flushCounterBuffer();
+          }, COUNTER_MODE_PAUSE_MS);
+        }
+        return;
+      }
+
+      // Standard single-tap mode
       let interim = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const res = event.results[i];
         const piece = res[0]?.transcript ?? '';
         if (res.isFinal) {
-          finalBuffer += `${piece} `;
+          singleTurnFinalBuffer += `${piece} `;
         } else {
           interim += piece;
         }
       }
 
-      const combined = `${finalBuffer}${interim}`.trim();
+      const combined = `${singleTurnFinalBuffer}${interim}`.trim();
       setTranscript(combined);
 
-      if (finalBuffer.trim()) {
-        const finalClean = finalBuffer.trim();
-        const result = onProcessTranscript(finalClean);
-        if (result.ok) {
-          setTranscript('');
-          setStatus({
-            state: result.kind === 'correction' ? 'updated' : 'saved',
-            message: result.message,
-          });
-          scheduleIdleReset();
-        } else {
-          setStatus({ state: 'error', message: result.message });
-        }
+      if (singleTurnFinalBuffer.trim()) {
+        const finalClean = singleTurnFinalBuffer.trim();
+        singleTurnFinalBuffer = '';
+        const result = onProcessRef.current(finalClean);
+        applyOutcomeStatus(result);
       }
     };
 
     recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
-      setIsListening(false);
       if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        keepListeningRef.current = false;
+        counterModeRef.current = false;
+        setCounterMode(false);
+        setIsListening(false);
         setStatus({
           state: 'error',
           message:
             'Microphone permission is blocked. Allow mic access in your browser address bar, or type / use Wispr Flow dictation below.',
         });
       } else if (event.error === 'no-speech') {
+        if (counterModeRef.current && keepListeningRef.current) {
+          // Stay ready in Counter Mode
+          return;
+        }
+        setIsListening(false);
         setStatus({
           state: 'error',
           message: 'No speech detected. Tap the microphone and speak clearly, or type below.',
         });
       } else if (event.error === 'aborted') {
-        setStatus({ state: 'idle' });
+        if (!keepListeningRef.current) {
+          setIsListening(false);
+        }
       } else {
+        keepListeningRef.current = false;
+        setIsListening(false);
         setStatus({
           state: 'error',
           message: `Voice input stopped (${event.error}). You can type or dictate directly in the input box below.`,
@@ -229,6 +391,17 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
     };
 
     recognition.onend = () => {
+      if (counterModeRef.current && keepListeningRef.current) {
+        flushCounterBuffer();
+        clearRestartTimer();
+        restartTimerRef.current = window.setTimeout(() => {
+          if (counterModeRef.current && keepListeningRef.current) {
+            startListening(true);
+          }
+        }, 120);
+        return;
+      }
+
       setIsListening(false);
       setStatus((prev) => (prev.state === 'listening' ? { state: 'idle' } : prev));
     };
@@ -237,6 +410,7 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
     try {
       recognition.start();
     } catch {
+      keepListeningRef.current = false;
       setIsListening(false);
       setStatus({
         state: 'error',
@@ -247,9 +421,29 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
 
   const toggleMic = () => {
     if (isListening) {
-      stopListening();
+      stopListening(false);
     } else {
-      startListening();
+      startListening(counterMode);
+    }
+  };
+
+  const handleToggleCounterMode = () => {
+    const next = !counterMode;
+    setCounterMode(next);
+    counterModeRef.current = next;
+
+    if (next) {
+      startListening(true);
+    } else {
+      stopListening(true);
+    }
+  };
+
+  const handleLanguageChange = (nextLang: SpeechLang) => {
+    setSpeechLang(nextLang);
+    speechLangRef.current = nextLang;
+    if (isListening) {
+      startListening(counterModeRef.current);
     }
   };
 
@@ -285,7 +479,7 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
             Speak or Dictate Sale Entry
           </h1>
           <p className="mt-0.5 text-sm text-slate-500">
-            Speak naturally in Hinglish or Hindi, or dictate via Wispr Flow / keyboard.
+            Auto-routes new sales, self-corrections, udhaar repayments, and balance queries.
           </p>
         </div>
 
@@ -296,8 +490,8 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
         >
           <button
             type="button"
-            onClick={() => setSpeechLang('en-IN')}
-            className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            onClick={() => handleLanguageChange('en-IN')}
+            className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               speechLang === 'en-IN'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -307,8 +501,8 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
           </button>
           <button
             type="button"
-            onClick={() => setSpeechLang('hi-IN')}
-            className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+            onClick={() => handleLanguageChange('hi-IN')}
+            className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               speechLang === 'hi-IN'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -319,29 +513,57 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
         </div>
       </div>
 
-      {/* Central Tap to Speak Button + Status Feedback */}
+      {/* Central Tap to Speak Button + Counter Mode Toggle */}
       <div className="py-6 flex flex-col items-center text-center">
-        <button
-          type="button"
-          onClick={toggleMic}
-          aria-pressed={isListening}
-          aria-label={isListening ? 'Stop listening' : 'Tap to speak'}
-          className={`group relative flex items-center justify-center w-20 h-20 rounded-full transition-transform duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-700 cursor-pointer ${
-            isListening
-              ? 'bg-rose-600 hover:bg-rose-700 text-white ring-8 ring-rose-100'
-              : 'bg-teal-700 hover:bg-teal-800 text-white ring-4 ring-teal-50'
-          }`}
-        >
-          {isListening ? <MicOff className="w-8 h-8" /> : <Mic className="w-8 h-8" />}
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-4">
+          <button
+            type="button"
+            onClick={toggleMic}
+            aria-pressed={isListening}
+            aria-label={isListening ? 'Stop listening' : 'Tap to speak'}
+            className={`group relative flex items-center justify-center w-20 h-20 rounded-full transition-transform duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-700 cursor-pointer ${
+              isListening
+                ? 'bg-rose-600 hover:bg-rose-700 text-white ring-8 ring-rose-100'
+                : 'bg-teal-700 hover:bg-teal-800 text-white ring-4 ring-teal-50'
+            }`}
+          >
+            {isListening ? <MicOff className="w-8 h-8" /> : <Mic className="w-8 h-8" />}
+          </button>
 
-        <div className="mt-3 flex flex-col items-center gap-1 min-h-[44px]">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={counterMode}
+            onClick={handleToggleCounterMode}
+            className={`inline-flex items-center gap-2.5 px-4 py-2.5 min-h-[48px] rounded-xl border text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              counterMode
+                ? 'bg-teal-700 border-teal-700 text-white hover:bg-teal-800'
+                : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
+            }`}
+          >
+            <Radio className="w-4 h-4 shrink-0" />
+            <span>Counter Mode (Hands-Free)</span>
+            <span
+              className={`ml-1 text-[11px] font-bold px-1.5 py-0.5 rounded ${
+                counterMode ? 'bg-teal-900/40 text-white' : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              {counterMode ? 'ON' : 'OFF'}
+            </span>
+          </button>
+        </div>
+
+        <div className="mt-3 flex flex-col items-center gap-1.5 min-h-[44px]">
           <button
             type="button"
             onClick={toggleMic}
             className="text-base font-bold font-display text-slate-900 hover:text-teal-700 transition-colors cursor-pointer"
           >
-            {isListening ? 'Listening... Tap to stop' : 'Tap to Speak'}
+            {isListening
+              ? counterMode
+                ? 'Counter Mode Listening... Tap to pause'
+                : 'Listening... Tap to stop'
+              : 'Tap to Speak'}
           </button>
 
           {status.state === 'listening' && (
@@ -362,6 +584,13 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
             </p>
           )}
 
+          {status.state === 'query' && (
+            <p className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-800">
+              <Search className="w-4 h-4 shrink-0 text-teal-700" />
+              <span>{status.message}</span>
+            </p>
+          )}
+
           {status.state === 'error' && (
             <p
               role="alert"
@@ -375,11 +604,53 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
           {status.state === 'idle' && (
             <p className="text-xs text-slate-500">
               {speechSupported
-                ? 'Try: "Ramesh ji 450 udhaar aata aur tel" or "Nahi 450 nahi 400 karo"'
+                ? 'Try: "Ramesh ko 250 udhaar", "Ramesh ne 100 wapas diye", or "Ramesh ka kitna baaki hai?"'
                 : 'Mic speech API unavailable — type or dictate directly in the box below'}
             </p>
           )}
         </div>
+
+        {/* 3-Second Auto-Logged / Action Undo Banner */}
+        {undoBanner && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-3 w-full max-w-xl flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-900 text-xs sm:text-sm"
+          >
+            <div className="flex items-center gap-2 min-w-0 text-left">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span className="font-medium truncate">{undoBanner.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={onUndo}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-md bg-white border border-emerald-300 text-xs font-bold text-slate-900 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>Undo</span>
+            </button>
+          </div>
+        )}
+
+        {/* Gentle Warning Toast for Unrecognized Commands */}
+        {warningToast && (
+          <div
+            role="alert"
+            className="mt-3 w-full max-w-xl flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg border border-amber-200 bg-amber-50 text-amber-900 text-xs sm:text-sm text-left"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
+              <span className="font-medium">{warningToast}</span>
+            </div>
+            <button
+              type="button"
+              onClick={onDismissWarning}
+              className="px-2.5 py-1 min-h-[32px] rounded text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Live Transcript / Dictation Input Box */}
@@ -395,7 +666,7 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
             value={transcript}
             onChange={(e) => setTranscript(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder='e.g. "Suresh ji 320 rupaye udhaar chini aur chai" or "cash kar do"'
+            placeholder='e.g. "Ramesh ko 250 udhaar", "Ramesh ne 100 wapas diye", or "make it 200"'
             className="flex-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm sm:text-base text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15 resize-none"
           />
           <button
@@ -404,23 +675,23 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
             disabled={!transcript.trim()}
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
           >
-            <span>Save Entry</span>
+            <span>Run Command</span>
             <CornerDownLeft className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Live Parsed Preview */}
+        {/* Live Parsed Intent Preview */}
         {livePreview && (
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 pt-1">
-            {livePreview.kind === 'create' ? (
+            {livePreview.kind === 'create' && (
               <>
-                <span className="font-semibold text-slate-800">Preview:</span>
+                <span className="font-semibold text-slate-800">New Entry:</span>
                 <span>{livePreview.customerName}</span>
                 <span aria-hidden="true">·</span>
                 <span>{livePreview.items}</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums font-semibold text-slate-900">
-                  {livePreview.amount > 0 ? formatINR(livePreview.amount) : '₹0 (add amount)'}
+                  {formatINR(livePreview.amount)}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span
@@ -431,9 +702,11 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
                   {livePreview.paymentType}
                 </span>
               </>
-            ) : (
+            )}
+
+            {livePreview.kind === 'correction' && (
               <>
-                <span className="font-semibold text-teal-700">Correction detected:</span>
+                <span className="font-semibold text-teal-700">Self-Correction:</span>
                 <span>
                   {livePreview.targetCustomerHint
                     ? `Updates ${livePreview.targetCustomerHint}`
@@ -443,14 +716,44 @@ export function VoiceConsole({ entries, onProcessTranscript }: VoiceConsoleProps
                 <span className="font-medium text-slate-800">{livePreview.summary}</span>
               </>
             )}
+
+            {livePreview.kind === 'repayment' && (
+              <>
+                <span className="font-semibold text-emerald-700">Udhaar Repayment:</span>
+                <span>{livePreview.customerName}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums font-semibold text-slate-900">
+                  {livePreview.isFullSettlement
+                    ? 'Full Pending Balance'
+                    : formatINR(livePreview.amount ?? 0)}
+                </span>
+              </>
+            )}
+
+            {livePreview.kind === 'query' && (
+              <>
+                <span className="font-semibold text-slate-800">Voice Query:</span>
+                <span>
+                  {livePreview.customerQuery
+                    ? `Check pending balance for ${livePreview.customerQuery}`
+                    : `Filter view → ${livePreview.filterType ?? 'All'}`}
+                </span>
+              </>
+            )}
+
+            {livePreview.kind === 'unrecognized' && (
+              <span className="text-amber-700 font-medium">
+                Add an amount (e.g. 200) or a command like &ldquo;show udhaar&rdquo;.
+              </span>
+            )}
           </div>
         )}
       </div>
 
       {/* Demo Sample Phrases Bar */}
       <div className="mt-6 pt-4 border-t border-slate-100">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-          <span className="text-xs font-semibold text-slate-500 whitespace-nowrap shrink-0">
+        <div className="flex flex-col gap-2.5">
+          <span className="text-xs font-semibold text-slate-500">
             Demo Sample Phrases:
           </span>
           <div className="flex flex-wrap items-center gap-2">

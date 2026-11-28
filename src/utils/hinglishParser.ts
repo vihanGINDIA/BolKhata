@@ -1,8 +1,12 @@
 import {
+  CustomerAccountSummary,
+  CustomerUdhaarSummary,
   LedgerEntry,
   ParsedCorrectionAction,
   ParsedCreateAction,
   ParsedHinglishResult,
+  ParsedQueryAction,
+  ParsedRepaymentAction,
   PaymentType,
 } from '../types/ledger';
 
@@ -31,6 +35,12 @@ const DEVANAGARI_KEYWORD_MAP: Array<[RegExp, string]> = [
   [/बदलो|बदल दो|अपडेट/g, 'badlo'],
   [/जगह/g, 'jagah'],
   [/लिखो|लिख दो|लिखना/g, 'likho'],
+  [/वापस|लौटा|लौटाया|लौटाए|चुकता|जमा/g, 'wapas'],
+  [/दिए|दिया|दे दिए|दे दिया/g, 'diye'],
+  [/कितना|कितने/g, 'kitna'],
+  [/दिखाओ|बताओ/g, 'dikhao'],
+  [/सब|सभी/g, 'sab'],
+  [/पूरा|सारा/g, 'poora'],
   [/का|के|की/g, 'ka'],
   [/ने/g, 'ne'],
   [/से/g, 'se'],
@@ -38,6 +48,7 @@ const DEVANAGARI_KEYWORD_MAP: Array<[RegExp, string]> = [
   [/और/g, 'aur'],
   [/नाम/g, 'naam'],
   [/गलत/g, 'galat'],
+  [/है|हैं/g, 'hai'],
   [/आटा/g, 'aata'],
   [/चावल/g, 'chawal'],
   [/तेल/g, 'tel'],
@@ -64,7 +75,6 @@ const DEVANAGARI_KEYWORD_MAP: Array<[RegExp, string]> = [
   [/अंकल/g, 'uncle'],
 ];
 
-// Common spoken Hindi/Hinglish number phrases -> digits
 const SPOKEN_NUMBER_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bdedh\s+sau\b/gi, '150'],
   [/\bdhai\s+sau\b/gi, '250'],
@@ -100,6 +110,7 @@ const UDHAAR_KEYWORDS = [
   'khaata',
   'credit',
   'pending',
+  'owe',
   'likhlo',
   'likho',
 ];
@@ -108,7 +119,6 @@ const CASH_KEYWORDS = [
   'cash',
   'nakad',
   'nagad',
-  'paid',
   'mila',
   'de diya',
   'dediya',
@@ -123,19 +133,19 @@ const CASH_KEYWORDS = [
 const QUANTITY_UNITS =
   '(?:kg|kilo|g|gm|gms|gram|grams|l|ltr|litre|liter|litres|liters|ml|pack|packs|packet|packets|pkt|piece|pieces|pcs|pc|dozen|box|boxes|bottle|bottles|pouch|pouches|balti|bori)';
 
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function normalizeTranscript(raw: string): string {
   let text = raw.trim();
-  // Convert Devanagari digits to ASCII
   text = text.replace(/[०-९]/g, (d) => DEVANAGARI_DIGITS[d] ?? d);
-  // Map common Devanagari words to Hinglish equivalents for unified parsing
   for (const [pattern, replacement] of DEVANAGARI_KEYWORD_MAP) {
     text = text.replace(pattern, ` ${replacement} `);
   }
-  // Map spoken number words
   for (const [pattern, replacement] of SPOKEN_NUMBER_REPLACEMENTS) {
     text = text.replace(pattern, replacement);
   }
-  // Strip currency symbol variations into clean tokens
   text = text.replace(/₹\s*/g, '₹');
   text = text.replace(/\s+/g, ' ').trim();
   return text;
@@ -146,7 +156,6 @@ function toTitleCase(input: string): string {
     .split(/\s+/)
     .filter(Boolean)
     .map((word) => {
-      // Keep common short units/conjunctions tidy
       if (/^(aur|and|ke|ka|ki)$/i.test(word)) return word.toLowerCase();
       if (/^\d+(kg|g|gm|l|ml|ltr)$/i.test(word)) return word;
       if (/^[\u0900-\u097F]/.test(word)) return word;
@@ -158,14 +167,14 @@ function toTitleCase(input: string): string {
 function extractPaymentType(normalized: string): PaymentType | undefined {
   const lower = normalized.toLowerCase();
 
-  // Check explicit negation patterns first e.g. "udhaar nahi cash" or "cash nahi udhaar"
-  const udhaarNahiCash = /\b(?:udhaar|udhar|baaki|baki)\s+nahi\b.*\b(?:cash|nakad|nagad|upi|gpay|paytm|phonepe|online)\b/i;
+  const udhaarNahiCash =
+    /\b(?:udhaar|udhar|baaki|baki|credit)\s+nahi\b.*\b(?:cash|nakad|nagad|upi|gpay|paytm|phonepe|online)\b/i;
   if (udhaarNahiCash.test(lower)) return 'Cash';
 
-  const cashNahiUdhaar = /\b(?:cash|nakad|nagad|online|upi)\s+nahi\b.*\b(?:udhaar|udhar|baaki|baki|khata)\b/i;
+  const cashNahiUdhaar =
+    /\b(?:cash|nakad|nagad|online|upi)\s+nahi\b.*\b(?:udhaar|udhar|baaki|baki|khata|credit)\b/i;
   if (cashNahiUdhaar.test(lower)) return 'Udhaar';
 
-  // Scan last matching payment keyword so corrections later in the sentence win
   let lastUdhaarIdx = -1;
   for (const kw of UDHAAR_KEYWORDS) {
     const idx = lower.lastIndexOf(kw);
@@ -183,11 +192,7 @@ function extractPaymentType(normalized: string): PaymentType | undefined {
   return 'Udhaar';
 }
 
-/**
- * Extracts monetary amount while ignoring item quantities like "5kg", "2 litre", "4-pack".
- */
 function extractAmount(normalized: string): { amount: number | null; matchedToken: string | null } {
-  // 1. High-priority explicit currency pattern: ₹450, Rs 450, 450 rupaye, 450/-
   const explicitCurrency =
     normalized.match(/(?:₹|rs\.?|inr)\s*(\d+(?:[.,]\d{1,2})?)/i) ||
     normalized.match(/(\d+(?:[.,]\d{1,2})?)\s*(?:rupaye|rupees|rupee|rs\.?|\/-)/i);
@@ -199,13 +204,10 @@ function extractAmount(normalized: string): { amount: number | null; matchedToke
     }
   }
 
-  // 2. Remove quantity-attached numbers temporarily so "5kg aata 450 udhaar" picks 450, not 5
   const withoutQuantities = normalized.replace(
     new RegExp(`\\b\\d+(?:\\.\\d+)?\\s*[-]?\\s*${QUANTITY_UNITS}\\b`, 'gi'),
     ' '
   );
-
-  // Also ignore "4-pack" style hyphenated item descriptors
   const withoutPackCounts = withoutQuantities.replace(/\b\d+-(?:pack|pcs|pc|kg|gm|ml|ltr)\b/gi, ' ');
 
   const allNumbers = [...withoutPackCounts.matchAll(/\b(\d{1,6})\b/g)];
@@ -213,53 +215,24 @@ function extractAmount(normalized: string): { amount: number | null; matchedToke
     return { amount: null, matchedToken: null };
   }
 
-  // Prefer numbers followed by "ka/ke/ki/udhaar/cash/karo/kar" or the largest realistic price if multiple
   for (const match of allNumbers) {
     const numStr = match[1];
     const after = withoutPackCounts.slice((match.index ?? 0) + numStr.length).trim().toLowerCase();
-    if (/^(?:ka|ke|ki|udhaar|udhar|baaki|cash|nakad|karo|kar|hai|liya|diya|mila)\b/.test(after)) {
+    if (
+      /^(?:ka|ke|ki|udhaar|udhar|baaki|cash|nakad|karo|kar|hai|liya|diya|diye|mila|wapas|returned|back|jama)\b/.test(
+        after
+      )
+    ) {
       const val = parseInt(numStr, 10);
       if (val > 0) return { amount: val, matchedToken: numStr };
     }
   }
 
-  // Otherwise pick the last standalone number (common in "Ramesh 450")
   const lastMatch = allNumbers[allNumbers.length - 1];
   const val = parseInt(lastMatch[1], 10);
-  return Number.isNaN(val) || val <= 0 ? { amount: null, matchedToken: null } : { amount: val, matchedToken: lastMatch[1] };
-}
-
-function isSelfCorrection(normalized: string, existingEntries: LedgerEntry[]): boolean {
-  const lower = normalized.toLowerCase();
-
-  // Strong correction phrases:
-  // "nahi 500 nahi 450 karo", "sorry 450 kar do", "galat hai 450", "450 ki jagah 400",
-  // "cash kar do", "udhaar kar do", "udhaar nahi cash hai", "naam Suresh kar do", "amount 300 karo"
-  const hasCorrectionVerb =
-    /\b(?:kar\s*do|kardo|karo|badal\s*do|badlo|change|update|fix|theek\s*karo|sahi\s*karo)\b/i.test(lower);
-  const hasNegationCorrection =
-    /\b(?:nahi|nai|galat|sorry|actually|oops|matlab)\b/i.test(lower);
-  const hasReplacementPattern =
-    /\b\d+\s+(?:nahi|ki\s+jagah|se|to)\s+\d+\b/i.test(lower) ||
-    /\b(?:udhaar|udhar|cash|nakad)\s+(?:nahi|ki\s+jagah)\s+(?:udhaar|udhar|cash|nakad)\b/i.test(lower);
-
-  if (existingEntries.length === 0) return false;
-
-  if (hasReplacementPattern) return true;
-
-  // "Nahi ... karo" or "cash kar do" without listing new shop items
-  if (hasCorrectionVerb && (hasNegationCorrection || lower.split(/\s+/).length <= 8)) {
-    return true;
-  }
-
-  // E.g. "nahi 450 karo" or "nahi cash hai"
-  if (hasNegationCorrection && (/\d+/.test(lower) || /\b(?:cash|udhaar|udhar|baaki)\b/i.test(lower))) {
-    // Make sure it's not a brand new multi-item sentence like "Ramesh 450 udhaar nahi aata tel" (rare, check item words)
-    const hasNewSaleCue = /\b(?:liya|khareeda|bheja|saman|aata|atta|doodh|bread|chai|sugar|chini|oil|tel)\b/i.test(lower);
-    if (!hasNewSaleCue) return true;
-  }
-
-  return false;
+  return Number.isNaN(val) || val <= 0
+    ? { amount: null, matchedToken: null }
+    : { amount: val, matchedToken: lastMatch[1] };
 }
 
 function findMatchingEntryHint(normalized: string, entries: LedgerEntry[]): string | undefined {
@@ -273,8 +246,95 @@ function findMatchingEntryHint(normalized: string, entries: LedgerEntry[]): stri
   return undefined;
 }
 
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * 1. Detect Voice Query / Filter intent:
+ *    e.g., "Ramesh ka kitna baaki hai?", "show udhaar", "show cash", "show all", "check Suresh balance"
+ */
+function detectVoiceQuery(
+  normalized: string,
+  existingEntries: LedgerEntry[]
+): ParsedQueryAction | null {
+  const lower = normalized.toLowerCase().replace(/[?!.]+$/g, '').trim();
+
+  // Pure filter commands
+  if (/^(?:show|filter|open|view|dikhao|batao)\s+(?:only\s+)?(?:all|sab|sabhi|entries|khata)$/i.test(lower) || /^(?:all\s+entries|clear\s+filter|reset\s+filter|sab\s+dikhao)$/i.test(lower)) {
+    return { kind: 'query', filterType: 'All' };
+  }
+  if (/^(?:show|filter|only|dikhao|batao)\s+(?:only\s+)?(?:udhaar|udhar|credit|pending|baaki|baki)(?:\s+dikhao|\s+entries)?$/i.test(lower) || /^(?:udhaar|baaki|pending)\s+(?:dikhao|batao|list)$/i.test(lower)) {
+    return { kind: 'query', filterType: 'Udhaar' };
+  }
+  if (/^(?:show|filter|only|dikhao|batao)\s+(?:only\s+)?(?:cash|nakad|nagad)(?:\s+dikhao|\s+entries)?$/i.test(lower) || /^(?:cash|nakad)\s+(?:dikhao|batao|list)$/i.test(lower)) {
+    return { kind: 'query', filterType: 'Cash' };
+  }
+
+  // Customer balance query: "Ramesh ka kitna baaki hai", "how much does Ramesh owe", "Ramesh balance", "Ramesh udhaar dikhao"
+  const isBalanceQuestion =
+    /\b(?:kitna|kitne|how\s+much|balance|hisab|hisaab|owe|owes|total)\b/i.test(lower) ||
+    /\b(?:baaki\s+hai|baki\s+hai|udhaar\s+hai|pending\s+hai|dikhao|batao|check)\b/i.test(lower);
+
+  const hasNumber = /\b\d+\b/.test(lower);
+  if (isBalanceQuestion && !hasNumber) {
+    const matchedHint = findMatchingEntryHint(normalized, existingEntries);
+    if (matchedHint) {
+      return { kind: 'query', filterType: 'Udhaar', customerQuery: matchedHint };
+    }
+
+    // Extract leading customer name before "ka/ki/ke/balance/owe/udhaar"
+    const nameMatch =
+      normalized.match(/^([\u0900-\u097Fa-zA-Z][\u0900-\u097Fa-zA-Z\s.'-]{1,28}?)\s+(?:ka|ki|ke|owes?|balance|hisab|hisaab|udhaar|udhar|baaki|baki|kitna)\b/i) ||
+      normalized.match(/(?:does|for|of|check|show)\s+([\u0900-\u097Fa-zA-Z][\u0900-\u097Fa-zA-Z\s.'-]{1,24}?)\s+(?:owe|balance|udhaar|baaki|baki|pending)/i);
+
+    if (nameMatch && nameMatch[1]) {
+      const candidate = nameMatch[1]
+        .replace(/\b(?:how|much|does|show|check|tell|me|what|is)\b/gi, '')
+        .trim();
+      if (candidate.length >= 2) {
+        return { kind: 'query', filterType: 'Udhaar', customerQuery: toTitleCase(candidate) };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 2. Detect Self-Correction intent:
+ *    e.g., "nahi 200 karo", "make it 200", "cash nahi udhaar", "nahi 500 nahi 450 karo"
+ */
+function isSelfCorrection(normalized: string, existingEntries: LedgerEntry[]): boolean {
+  if (existingEntries.length === 0) return false;
+  const lower = normalized.toLowerCase();
+
+  const hasCorrectionVerb =
+    /\b(?:kar\s*do|kardo|karo|badal\s*do|badlo|change|update|fix|theek\s*karo|sahi\s*karo|make\s+it|set\s+(?:it\s+)?to|convert\s+to)\b/i.test(
+      lower
+    );
+  const hasNegationCorrection =
+    /\b(?:nahi|nai|galat|sorry|actually|oops|matlab|instead)\b/i.test(lower);
+  const hasReplacementPattern =
+    /\b\d+\s+(?:nahi|nai|ki\s+jagah|se|to)\s+\d+\b/i.test(lower) ||
+    /\b(?:udhaar|udhar|cash|nakad|credit)\s+(?:nahi|nai|ki\s+jagah|to)\s+(?:udhaar|udhar|cash|nakad|credit)\b/i.test(
+      lower
+    );
+
+  if (hasReplacementPattern) return true;
+
+  if (hasCorrectionVerb && (hasNegationCorrection || lower.split(/\s+/).length <= 8)) {
+    return true;
+  }
+
+  if (
+    hasNegationCorrection &&
+    (/\d+/.test(lower) || /\b(?:cash|udhaar|udhar|baaki|credit)\b/i.test(lower))
+  ) {
+    const hasNewSaleCue =
+      /\b(?:liya|khareeda|bheja|saman|aata|atta|doodh|bread|chai|sugar|chini|oil|tel)\b/i.test(
+        lower
+      );
+    if (!hasNewSaleCue) return true;
+  }
+
+  return false;
 }
 
 function parseCorrection(
@@ -285,8 +345,6 @@ function parseCorrection(
   const updates: ParsedCorrectionAction['updates'] = {};
   const changedParts: string[] = [];
 
-  // 1. Check amount correction:
-  // Patterns: "500 nahi 450", "500 ki jagah 450", "nahi 450 karo", "amount 450 kar do"
   const replaceNumMatch =
     lower.match(/\b(\d+)\s+(?:nahi|nai)\s+(\d+)\b/i) ||
     lower.match(/\b(\d+)\s+(?:ki\s+jagah|to)\s+(\d+)\b/i);
@@ -305,27 +363,28 @@ function parseCorrection(
     }
   }
 
-  // 2. Check payment type correction
   const paymentType = extractPaymentType(normalized);
   if (paymentType) {
     updates.paymentType = paymentType;
     changedParts.push(`Type → ${paymentType}`);
   }
 
-  // 3. Check explicit name correction: "naam Suresh kar do" or "Ramesh nahi Suresh hai"
   const nameCorrectionMatch =
-    normalized.match(/\bnaam\s+([\u0900-\u097Fa-zA-Z]+(?:\s+(?:ji|bhai|didi|aunty|uncle|sharma|verma|gupta|singh))?)/i) ||
-    normalized.match(/\b([\u0900-\u097Fa-zA-Z]{2,})\s+nahi\s+([\u0900-\u097Fa-zA-Z]{2,}(?:\s+(?:ji|bhai|didi|aunty|uncle))?)\s+(?:hai|karo|kar\s*do)/i);
+    normalized.match(
+      /\bnaam\s+([\u0900-\u097Fa-zA-Z]+(?:\s+(?:ji|bhai|didi|aunty|uncle|sharma|verma|gupta|singh))?)/i
+    ) ||
+    normalized.match(
+      /\b([\u0900-\u097Fa-zA-Z]{2,})\s+nahi\s+([\u0900-\u097Fa-zA-Z]{2,}(?:\s+(?:ji|bhai|didi|aunty|uncle))?)\s+(?:hai|karo|kar\s*do)/i
+    );
 
   if (nameCorrectionMatch) {
     const newName = nameCorrectionMatch[2] || nameCorrectionMatch[1];
-    if (newName && !/^(udhaar|udhar|cash|nakad|karo|hai)$/i.test(newName.trim())) {
+    if (newName && !/^(udhaar|udhar|cash|nakad|karo|hai|credit)$/i.test(newName.trim())) {
       updates.customerName = toTitleCase(newName.trim());
       changedParts.push(`Name → ${updates.customerName}`);
     }
   }
 
-  // Match customer name only if we are NOT renaming them
   const targetCustomerHint = updates.customerName
     ? undefined
     : findMatchingEntryHint(normalized, existingEntries);
@@ -338,13 +397,71 @@ function parseCorrection(
   };
 }
 
+/**
+ * 3. Detect Repayment / Settlement intent:
+ *    e.g., "Ramesh ne 100 wapas diye", "Ramesh paid 100", "Ramesh settled 100", "Ramesh 100 jama"
+ */
+function detectRepayment(
+  normalized: string,
+  existingEntries: LedgerEntry[]
+): ParsedRepaymentAction | null {
+  const lower = normalized.toLowerCase();
+
+  const hasStrongRepaymentWord =
+    /\b(?:wapas|vaapas|wapis|jama|settled|settle|chukta|repay|repayment|returned|return|gave\s+back|paid\s+back|clear\s+kiya|cleared)\b/i.test(
+      lower
+    );
+  const hasPaidWord = /\b(?:paid|de\s+diye|wapas\s+diye|jama\s+kiye)\b/i.test(lower);
+
+  const isFullSettlement =
+    /\b(?:poora|pura|saara|sara|full|complete|all)\s+(?:udhaar|udhar|baaki|baki|balance|hisab)?\b/i.test(
+      lower
+    ) && (hasStrongRepaymentWord || hasPaidWord);
+
+  if (!hasStrongRepaymentWord && !hasPaidWord) return null;
+
+  // If someone says "Suresh paid 120 cash for doodh", that's a Cash sale unless they have no item words or used a strong repayment verb
+  const hasShopItemWord =
+    /\b(?:aata|atta|chawal|rice|tel|oil|doodh|milk|bread|chai|tea|chini|cheeni|sugar|daal|dal|namak|salt|biscuit|sabun|soap|maggi|eggs|ande|paneer|dahi|ghee|for\s+[a-z]+)\b/i.test(
+      lower
+    );
+  if (!hasStrongRepaymentWord && hasShopItemWord) {
+    return null;
+  }
+
+  const { amount } = extractAmount(normalized);
+  if (amount === null && !isFullSettlement) return null;
+
+  const matchedCustomer = findMatchingEntryHint(normalized, existingEntries);
+  let customerName = matchedCustomer || '';
+
+  if (!customerName) {
+    const nameMatch = normalized.match(
+      /^([\u0900-\u097Fa-zA-Z][\u0900-\u097Fa-zA-Z\s.'-]{1,28}?)\s+(?:ne|se|paid|gave|settled|returned|repaid|cleared|\d)/i
+    );
+    if (nameMatch && nameMatch[1]) {
+      customerName = toTitleCase(nameMatch[1].trim());
+    }
+  }
+
+  if (!customerName) {
+    customerName = 'Customer';
+  }
+
+  return {
+    kind: 'repayment',
+    customerName,
+    amount,
+    isFullSettlement,
+  };
+}
+
 function extractCustomerAndItems(
   normalized: string,
   amountToken: string | null
 ): { customerName: string; items: string } {
   let working = normalized;
 
-  // Remove explicit currency tokens and matched amount
   working = working.replace(/(?:₹|rs\.?|inr)\s*\d+(?:[.,]\d{1,2})?/gi, ' ');
   working = working.replace(/\b\d+(?:[.,]\d{1,2})?\s*(?:rupaye|rupees|rupee|rs\.?|\/-)\b/gi, ' ');
   if (amountToken) {
@@ -352,8 +469,7 @@ function extractCustomerAndItems(
     working = working.replace(new RegExp(`\\b${escaped}\\b`, 'i'), ' ');
   }
 
-  // Remove payment keywords
-  const allPaymentWords = [...UDHAAR_KEYWORDS, ...CASH_KEYWORDS, 'google pay'];
+  const allPaymentWords = [...UDHAAR_KEYWORDS, ...CASH_KEYWORDS, 'google pay', 'paid'];
   for (const kw of allPaymentWords) {
     working = working.replace(new RegExp(`\\b${escapeRegex(kw)}\\b`, 'gi'), ' ');
   }
@@ -363,7 +479,6 @@ function extractCustomerAndItems(
   let customerName = '';
   let itemsRaw = working;
 
-  // Pattern A: "Ramesh ji ne ...", "Ramesh ka ...", "Sunita didi ki ...", "Rahul se ..."
   const explicitCustomerMatch = working.match(
     /^([\u0900-\u097Fa-zA-Z][\u0900-\u097Fa-zA-Z\s.'-]{1,28}?)\s+(?:ne|ka|ki|ke|se|ko)\b(.*)$/i
   );
@@ -372,7 +487,6 @@ function extractCustomerAndItems(
     customerName = explicitCustomerMatch[1].trim();
     itemsRaw = explicitCustomerMatch[2].trim();
   } else {
-    // Pattern B: Leading honorific phrase e.g. "Vikram ji 5kg aata aur tel" or "रमेश जी chini aur chai"
     const honorificMatch = working.match(
       /^([\u0900-\u097Fa-zA-Z][\u0900-\u097Fa-zA-Z.'-]{1,20}\s+(?:ji|bhai|bhaiya|didi|aunty|uncle|sahab|sir|madam|kirana|store))\b(.*)$/i
     );
@@ -381,13 +495,13 @@ function extractCustomerAndItems(
       customerName = honorificMatch[1].trim();
       itemsRaw = honorificMatch[2].trim();
     } else {
-      // Pattern C: "cash mila 500 Rahul se" -> trailing "Name se"
-      const trailingNameMatch = working.match(/^(.*?)\b([\u0900-\u097Fa-zA-Z]{2,20})\s+(?:se|ko|ka)$/i);
+      const trailingNameMatch = working.match(
+        /^(.*?)\b([\u0900-\u097Fa-zA-Z]{2,20})\s+(?:se|ko|ka)$/i
+      );
       if (trailingNameMatch && trailingNameMatch[2]) {
         customerName = trailingNameMatch[2].trim();
         itemsRaw = trailingNameMatch[1].trim();
       } else {
-        // Pattern D: Take first 1-2 capitalized/alphabetic words before digits or known item words
         const tokens = working.split(/\s+/).filter(Boolean);
         const itemWords = new Set([
           'aata', 'atta', 'chawal', 'rice', 'tel', 'oil', 'doodh', 'milk', 'bread',
@@ -405,7 +519,6 @@ function extractCustomerAndItems(
           if (!clean || /^\d/.test(tokens[i]) || itemWords.has(clean)) {
             break;
           }
-          // Stop if token is a connector
           if (/^(aur|and|for|with|mein|me|hai|liya|diya)$/i.test(clean)) {
             break;
           }
@@ -421,14 +534,15 @@ function extractCustomerAndItems(
     }
   }
 
-  // Clean up filler verbs/particles from itemsRaw
   itemsRaw = itemsRaw
-    .replace(/\b(?:ne|ka|ki|ke|se|ko|liya|liye|diya|diye|mila|mile|likho|likh\s*do|karo|kar\s*do|hai|hain|mein|me|rupaye|rupees|rs)\b/gi, ' ')
+    .replace(
+      /\b(?:ne|ka|ki|ke|se|ko|for|liya|liye|diya|diye|mila|mile|likho|likh\s*do|karo|kar\s*do|hai|hain|mein|me|rupaye|rupees|rs)\b/gi,
+      ' '
+    )
     .replace(/^[,.\-:\s]+|[,.\-:\s]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Clean up customerName
   customerName = customerName
     .replace(/\b(?:ne|ka|ki|ke|se|ko|hai|hain|rupaye|rupees)\b/gi, ' ')
     .replace(/^[,.\-:\s]+|[,.\-:\s]+$/g, '')
@@ -458,7 +572,13 @@ export function parseHinglishTranscript(
 
   const normalized = normalizeTranscript(trimmed);
 
-  // 1. Check if the user is correcting the latest/matching entry
+  // 1. Voice Query / Filter ("Ramesh ka kitna baaki hai?", "show udhaar")
+  const queryAction = detectVoiceQuery(normalized, existingEntries);
+  if (queryAction) {
+    return queryAction;
+  }
+
+  // 2. Self-Correction ("nahi 200 karo", "make it 200", "cash nahi udhaar")
   if (isSelfCorrection(normalized, existingEntries)) {
     const correction = parseCorrection(normalized, existingEntries);
     if (
@@ -470,8 +590,21 @@ export function parseHinglishTranscript(
     }
   }
 
-  // 2. Otherwise parse as a new ledger entry
+  // 3. Repayment / Settlement ("Ramesh ne 100 wapas diye", "Ramesh paid 100")
+  const repaymentAction = detectRepayment(normalized, existingEntries);
+  if (repaymentAction) {
+    return repaymentAction;
+  }
+
+  // 4. New Sale / Credit ("Ramesh ko 250 udhaar", "Suresh 120 cash", "Suresh 120" -> defaults to Cash)
   const { amount, matchedToken } = extractAmount(normalized);
+  if (amount === null || amount <= 0) {
+    return {
+      kind: 'unrecognized',
+      reason: `No amount or command recognized in "${trimmed}". Try "Ramesh ko 250 udhaar" or "Ramesh ne 100 wapas diye".`,
+    };
+  }
+
   const paymentType = extractPaymentType(normalized) ?? 'Cash';
   const { customerName, items } = extractCustomerAndItems(normalized, matchedToken);
 
@@ -479,11 +612,72 @@ export function parseHinglishTranscript(
     kind: 'create',
     customerName,
     items,
-    amount: amount ?? 0,
+    amount,
     paymentType,
   };
 
   return createAction;
+}
+
+export function groupPendingUdhaarByCustomer(entries: LedgerEntry[]): CustomerUdhaarSummary[] {
+  const map = new Map<string, CustomerUdhaarSummary>();
+
+  for (const entry of entries) {
+    if (entry.paymentType !== 'Udhaar' || entry.amount <= 0) continue;
+    const key = entry.customerName.trim().toLowerCase();
+    const existing = map.get(key);
+    if (existing) {
+      existing.totalPending += entry.amount;
+      existing.entryCount += 1;
+    } else {
+      map.set(key, {
+        customerName: entry.customerName.trim(),
+        totalPending: entry.amount,
+        entryCount: 1,
+      });
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => b.totalPending - a.totalPending);
+}
+
+export function groupAllCustomers(entries: LedgerEntry[]): CustomerAccountSummary[] {
+  const map = new Map<string, CustomerAccountSummary>();
+
+  for (const entry of entries) {
+    const cleanName = entry.customerName.trim() || 'Walk-in Customer';
+    const key = cleanName.toLowerCase();
+    const existing = map.get(key);
+
+    if (existing) {
+      if (entry.paymentType === 'Udhaar') {
+        existing.pendingUdhaar += entry.amount;
+      } else {
+        existing.totalCash += entry.amount;
+      }
+      existing.totalVolume += entry.amount;
+      existing.entryCount += 1;
+      if (new Date(entry.createdAt).getTime() > new Date(existing.lastVisit).getTime()) {
+        existing.lastVisit = entry.createdAt;
+      }
+      existing.entries.push(entry);
+    } else {
+      map.set(key, {
+        customerName: cleanName,
+        pendingUdhaar: entry.paymentType === 'Udhaar' ? entry.amount : 0,
+        totalCash: entry.paymentType === 'Cash' ? entry.amount : 0,
+        totalVolume: entry.amount,
+        entryCount: 1,
+        lastVisit: entry.createdAt,
+        entries: [entry],
+      });
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    if (b.pendingUdhaar !== a.pendingUdhaar) return b.pendingUdhaar - a.pendingUdhaar;
+    return b.totalVolume - a.totalVolume;
+  });
 }
 
 export function formatINR(amount: number): string {
@@ -519,8 +713,46 @@ export function formatEntryTime(isoString: string): string {
   return `${dateStr} · ${timeStr}`;
 }
 
-export function buildWhatsAppReminder(entry: LedgerEntry): string {
+export function buildWhatsAppReminder(entry: LedgerEntry, shopName?: string): string {
   const amountFormatted = formatINR(entry.amount);
   const itemsText = entry.items && entry.items !== 'General Kirana Items' ? ` (${entry.items})` : '';
-  return `Namaste ${entry.customerName} ji, BolKhata se yaad dila rahe hain — aapka ${amountFormatted}${itemsText} udhaar baaki hai. Kripya suvidha anusar payment kar dein. Dhanyavaad!`;
+  const sender = shopName?.trim() ? `${shopName.trim()} (BolKhata)` : 'BolKhata';
+  return `Namaste ${entry.customerName} ji, ${sender} se yaad dila rahe hain — aapka ${amountFormatted}${itemsText} udhaar baaki hai. Kripya suvidha anusar payment kar dein. Dhanyavaad!`;
 }
+
+export function buildCustomerSummaryReminder(
+  customerName: string,
+  totalPending: number,
+  entryCount: number,
+  shopName?: string
+): string {
+  const amountFormatted = formatINR(totalPending);
+  const countNote = entryCount > 1 ? ` (${entryCount} entries)` : '';
+  const sender = shopName?.trim() ? `${shopName.trim()} (BolKhata)` : 'BolKhata';
+  return `Namaste ${customerName} ji, ${sender} se yaad dila rahe hain — aapka kul ${amountFormatted}${countNote} udhaar baaki hai. Kripya suvidha anusar payment kar dein. Dhanyavaad!`;
+}
+
+export function exportEntriesToCSV(entries: LedgerEntry[]): void {
+  const headers = ['Date', 'Customer Name', 'Items / Notes', 'Payment Type', 'Amount (INR)'];
+  const escapeCSV = (val: string) => `"${val.replace(/"/g, '""')}"`;
+
+  const rows = entries.map((e) => [
+    escapeCSV(new Date(e.createdAt).toLocaleString('en-IN')),
+    escapeCSV(e.customerName),
+    escapeCSV(e.items),
+    escapeCSV(e.paymentType),
+    String(e.amount),
+  ]);
+
+  const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `bolkhata-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+

@@ -16,15 +16,21 @@ export const DEMO_SAMPLE_PHRASES: DemoPhrase[] = [
   },
   {
     id: 'phrase-2',
-    label: 'New Cash',
-    phrase: 'Anita didi 160 cash doodh aur bread',
-    hint: 'Creates a Cash entry for Anita didi',
+    label: 'Repayment',
+    phrase: 'Ramesh ne 100 wapas diye',
+    hint: 'Logs ₹100 repayment and reduces Ramesh pending Udhaar',
   },
   {
     id: 'phrase-3',
     label: 'Self-Correction',
-    phrase: 'Nahi 620 nahi 550 karo, cash kar do',
+    phrase: 'Nahi 550 karo, cash kar do',
     hint: 'Updates the latest entry amount & payment type',
+  },
+  {
+    id: 'phrase-4',
+    label: 'Voice Query',
+    phrase: 'Ramesh ka kitna baaki hai?',
+    hint: 'Filters ledger and highlights Ramesh pending balance',
   },
 ];
 

@@ -1,0 +1,117 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Shopkeeper account metadata stored at the root user document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the shopkeeper.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the shopkeeper.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "createdAt", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "A single Cash or Udhaar kirana sale entry recorded via voice or manual input.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the shopkeeper who owns this entry.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Customer name for the ledger entry.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "items": {
+          "type": "string",
+          "description": "Purchased items or notes.",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "amount": {
+          "type": "number",
+          "description": "Transaction amount in INR (non-negative integer up to 10000000)."
+        },
+        "paymentType": {
+          "type": "string",
+          "description": "Payment mode: Udhaar (credit) or Cash.",
+          "enum": ["Udhaar", "Cash"]
+        },
+        "saleDate": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO-8601 timestamp of the sale date for ledger display and 7-day trend aggregation.",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "rawTranscript": {
+          "type": "string",
+          "description": "Original spoken or typed Hinglish transcript.",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "isEdited": {
+          "type": "boolean",
+          "description": "True if the entry was modified after initial creation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "customerName",
+        "items",
+        "amount",
+        "paymentType",
+        "saleDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only shopkeeper profile root document."
+    },
+    "/users/{userId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Shopkeeper's BolKhata Cash and Udhaar ledger entries."
+    }
+  }
+}
