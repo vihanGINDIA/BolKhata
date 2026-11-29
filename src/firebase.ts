@@ -1,12 +1,24 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import { getAuth } from 'firebase/auth';
+import { getFirestore } from 'firebase/firestore';
+import { getDatabase } from 'firebase/database';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// User's web app Firebase configuration with Realtime Database URL
+export const firebaseConfig = {
+  apiKey: "AIzaSyDZK0HeOCvrBN7qGuUYhLdl4bO5Zets40s",
+  authDomain: "bolkhata-7e4ca.firebaseapp.com",
+  databaseURL: "https://bolkhata-7e4ca-default-rtdb.firebaseio.com",
+  projectId: "bolkhata-7e4ca",
+  storageBucket: "bolkhata-7e4ca.firebasestorage.app",
+  messagingSenderId: "688114409784",
+  appId: "1:688114409784:web:436d4501769f5a286fe1cd"
+};
+
+// Initialize Firebase
+export const app = initializeApp(firebaseConfig);
+export const rtdb = getDatabase(app);
+export const db = getFirestore(app);
 export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
 
 export enum OperationType {
   CREATE = 'create',
@@ -56,18 +68,6 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  console.error('Firestore/RTDB Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
-
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-
-void testConnection();

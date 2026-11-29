@@ -4,35 +4,43 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { User } from 'firebase/auth';
 import {
   ArrowRight,
   BarChart3,
   BookOpen,
   Cloud,
+  Globe,
   LogIn,
   LogOut,
   Mic,
-  RotateCcw,
   Settings,
+  Sparkles,
   Users,
 } from 'lucide-react';
 import { AddEntryModal } from './components/AddEntryModal';
 import { AnalyticsPage } from './components/AnalyticsPage';
+import { AuthModal } from './components/AuthModal';
+import {
+  AppUserSession,
+  saveMetricsInRealtimeDb,
+  saveUserSettingsInRealtimeDb,
+} from './services/realtimeDbAuth';
 import { CustomersPage } from './components/CustomersPage';
 import { CustomerUdhaarSummaryBar } from './components/CustomerUdhaarSummaryBar';
 import { EditEntryModal } from './components/EditEntryModal';
+import { GetStartedModal } from './components/GetStartedModal';
 import { LedgerFilter } from './components/LedgerTable';
 import { LedgerPage } from './components/LedgerPage';
 import { SettingsPage } from './components/SettingsPage';
 import { SummaryCards } from './components/SummaryCards';
+import { UnnamedRepaymentModal } from './components/UnnamedRepaymentModal';
 import {
   ProcessTranscriptOutcome,
   UndoBannerInfo,
   VoiceConsole,
 } from './components/VoiceConsole';
 import { getInitialSampleEntries } from './data/sampleEntries';
-import { auth, googleProvider } from './firebase';
 import {
   clearAllEntriesInFirestore,
   createLedgerEntry,
@@ -44,22 +52,33 @@ import {
   subscribeToLedgerEntries,
   updateLedgerEntry,
 } from './services/firestoreLedger';
-import { AppPage, LedgerEntry, PaymentType, ShopSettings } from './types/ledger';
+import {
+  AppLanguage,
+  AppPage,
+  AppTheme,
+  LedgerEntry,
+  PaymentType,
+  ShopSettings,
+  UnnamedRepaymentConflict,
+} from './types/ledger';
 import {
   formatEntryTime,
   formatINR,
+  groupPendingUdhaarByCustomer,
   parseHinglishTranscript,
 } from './utils/hinglishParser';
+import { APP_THEMES, SHOP_NICHES, SUPPORTED_LANGUAGES, t } from './utils/languages';
 
 const STORAGE_KEY = 'bolkhata_entries_v1';
 const SETTINGS_KEY = 'bolkhata_settings_v1';
+const GOOGLE_USER_KEY = 'bolkhata_google_user_v1';
 
-const NAV_ITEMS: Array<{ id: AppPage; label: string; shortLabel: string }> = [
-  { id: 'counter', label: 'Counter', shortLabel: 'Counter' },
-  { id: 'ledger', label: 'Khata Ledger', shortLabel: 'Ledger' },
-  { id: 'customers', label: 'Customers', shortLabel: 'Customers' },
-  { id: 'analytics', label: 'Analytics', shortLabel: 'Analytics' },
-  { id: 'settings', label: 'Settings', shortLabel: 'Settings' },
+const NAV_ITEMS: Array<{ id: AppPage; labelKey: string; defaultLabel: string }> = [
+  { id: 'counter', labelKey: 'counter', defaultLabel: 'काउंटर' },
+  { id: 'ledger', labelKey: 'ledger', defaultLabel: 'खाता बही' },
+  { id: 'customers', labelKey: 'customers', defaultLabel: 'ग्राहक' },
+  { id: 'analytics', labelKey: 'analytics', defaultLabel: 'आंकड़े' },
+  { id: 'settings', labelKey: 'settings', defaultLabel: 'सेटिंग्स' },
 ];
 
 function getInitialPage(): AppPage {
@@ -101,13 +120,13 @@ function loadLocalEntries(): LedgerEntry[] {
       }
     }
   } catch {
-    // Fallback to initial samples
+    // fallback
   }
   const initial = getInitialSampleEntries();
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(initial));
   } catch {
-    // ignore storage write errors
+    // ignore
   }
   return initial;
 }
@@ -118,21 +137,45 @@ function loadShopSettings(): ShopSettings {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<ShopSettings>;
       return {
-        shopName: typeof parsed.shopName === 'string' ? parsed.shopName : '',
-        defaultLang: parsed.defaultLang === 'hi-IN' ? 'hi-IN' : 'en-IN',
+        shopName: typeof parsed.shopName === 'string' && parsed.shopName ? parsed.shopName : 'श्री गणेश किराना स्टोर',
+        ownerName: typeof parsed.ownerName === 'string' && parsed.ownerName ? parsed.ownerName : 'रमेश कुमार',
+        shopNiche: parsed.shopNiche || 'kirana',
+        theme: parsed.theme || 'saffron',
+        language: parsed.language || 'hi',
+        defaultLang: parsed.defaultLang || 'hi-IN',
+        isOnboarded: Boolean(parsed.isOnboarded),
       };
     }
   } catch {
     // ignore
   }
-  return { shopName: '', defaultLang: 'en-IN' };
+  return {
+    shopName: 'श्री गणेश किराना स्टोर',
+    ownerName: 'रमेश कुमार',
+    shopNiche: 'kirana',
+    theme: 'saffron',
+    language: 'hi',
+    defaultLang: 'hi-IN',
+    isOnboarded: true,
+  };
 }
 
 export default function App() {
   const [activePage, setActivePage] = useState<AppPage>(getInitialPage);
   const [settings, setSettings] = useState<ShopSettings>(loadShopSettings);
 
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<User | null>(() => {
+    try {
+      const savedUser = localStorage.getItem(GOOGLE_USER_KEY);
+      if (savedUser) {
+        return JSON.parse(savedUser) as User;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
 
@@ -146,7 +189,14 @@ export default function App() {
 
   const [editingEntry, setEditingEntry] = useState<LedgerEntry | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
-  const [resetDone, setResetDone] = useState(false);
+  const [showGetStarted, setShowGetStarted] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authModalInitialTab, setAuthModalInitialTab] = useState<'login' | 'signup'>('login');
+  const [isRestrictedPrompt, setIsRestrictedPrompt] = useState(false);
+  const [restrictedFeatureName, setRestrictedFeatureName] = useState('');
+  const [testVoiceCount, setTestVoiceCount] = useState(0);
+  const [repaymentConflict, setRepaymentConflict] = useState<UnnamedRepaymentConflict | null>(null);
+
   const [syncError, setSyncError] = useState<string | null>(null);
 
   const [undoSnapshot, setUndoSnapshot] = useState<UndoSnapshot | null>(null);
@@ -156,7 +206,15 @@ export default function App() {
   const undoBannerTimerRef = useRef<number | null>(null);
   const warningTimerRef = useRef<number | null>(null);
 
-  const entries = user ? cloudEntries : localEntries;
+  const isTestMode = !user || user.uid.startsWith('local-');
+  const entries = (!isTestMode && cloudEntries.length > 0) ? cloudEntries : localEntries;
+
+  const currentTheme = APP_THEMES.find((th) => th.id === (settings.theme || 'saffron')) || APP_THEMES[0];
+  const currentNiche = SHOP_NICHES.find((n) => n.id === (settings.shopNiche || 'kirana')) || SHOP_NICHES[0];
+  const currentLang = settings.language || 'hi';
+  const isHindi = currentLang === 'hi';
+  const langMeta = SUPPORTED_LANGUAGES.find((l) => l.code === currentLang);
+  const isCompactLang = langMeta?.isCompactFont ?? false;
 
   const navigateTo = (page: AppPage) => {
     setActivePage(page);
@@ -188,39 +246,67 @@ export default function App() {
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch {
-      // ignore storage write errors
+      // ignore
     }
   }, [settings]);
 
-  // Persist local demo entries when signed out
+  // Persist local demo entries & sync metrics
   useEffect(() => {
-    if (user) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(localEntries));
     } catch {
-      // ignore storage write errors
+      // ignore
     }
-  }, [localEntries, user]);
+  }, [localEntries]);
 
-  // Monitor Firebase Auth state
+  // Compute live total udhaar, total cash, total entries metrics
+  const totalUdhaar = entries
+    .filter((e) => e.paymentType === 'Udhaar')
+    .reduce((sum, e) => sum + e.amount, 0);
+  const totalCash = entries
+    .filter((e) => e.paymentType === 'Cash')
+    .reduce((sum, e) => sum + e.amount, 0);
+  const pendingCustomers = groupPendingUdhaarByCustomer(entries);
+
+  // Auto-sync metrics to Realtime DB when user is authenticated or localStorage in test mode
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      setSyncError(null);
-      setUndoSnapshot(null);
-      setUndoBanner(null);
-      if (!nextUser) {
-        setCloudEntries([]);
-        setCloudLoading(false);
+    const metricsPayload = {
+      totalUdhaar,
+      totalCash,
+      totalEntries: entries.length,
+      pendingCustomersCount: pendingCustomers.length,
+      lastUpdated: new Date().toISOString(),
+    };
+
+    if (user && !user.uid.startsWith('local-')) {
+      void saveMetricsInRealtimeDb(user.uid, metricsPayload).catch(() => {
+        // non-fatal background sync
+      });
+    } else {
+      try {
+        localStorage.setItem('bolkhata_metrics_v1', JSON.stringify(metricsPayload));
+      } catch {
+        // ignore
       }
-    });
-    return () => unsubscribe();
+    }
+  }, [entries, user, totalUdhaar, totalCash, pendingCustomers.length]);
+
+  // Check saved session on load
+  useEffect(() => {
+    try {
+      const savedUser = localStorage.getItem(GOOGLE_USER_KEY);
+      if (savedUser) {
+        setUser(JSON.parse(savedUser) as User);
+      }
+    } catch {
+      // ignore
+    }
+    setAuthReady(true);
   }, []);
 
-  // Attach Firestore listener only when auth is ready and user is authenticated
+  // Attach Realtime DB listener only when authenticated
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user || !user.uid || user.uid.startsWith('local-')) return;
 
     let active = true;
     let unsubscribeSnapshot: (() => void) | null = null;
@@ -243,13 +329,13 @@ export default function App() {
           (err) => {
             if (!active) return;
             setCloudLoading(false);
-            setSyncError(err.message);
+            console.warn('Realtime DB subscription fallback to local:', err.message);
           }
         );
       } catch (err) {
         if (!active) return;
         setCloudLoading(false);
-        setSyncError(err instanceof Error ? err.message : String(err));
+        console.warn('Realtime DB init fallback to local:', err);
       }
     };
 
@@ -271,7 +357,7 @@ export default function App() {
     }
     undoBannerTimerRef.current = window.setTimeout(() => {
       setUndoBanner(null);
-    }, 3000);
+    }, 4000);
   };
 
   const showWarningToast = (message: string) => {
@@ -325,30 +411,84 @@ export default function App() {
     setUndoSnapshot(null);
   };
 
-  const handleSignIn = async () => {
-    setAuthBusy(true);
+  // Open Auth Modal (replaces old Google-only sign-in)
+  const handleSignIn = () => {
+    setAuthModalInitialTab('login');
+    setIsRestrictedPrompt(false);
+    setRestrictedFeatureName('');
+    setShowAuthModal(true);
+  };
+
+  // Gate function: if not signed in, show auth prompt instead of doing the action
+  const requireAuth = (featureName: string): boolean => {
+    if (!isTestMode) return true; // authenticated – allow
+    // In test mode: allow limited testing (e.g. 3 voice entries) then prompt
+    setAuthModalInitialTab('login');
+    setIsRestrictedPrompt(true);
+    setRestrictedFeatureName(featureName);
+    setShowAuthModal(true);
+    return false;
+  };
+
+  // Called when AuthModal succeeds (authenticated via Realtime DB)
+  const handleAuthSuccess = (session: AppUserSession) => {
+    const userObj = {
+      uid: session.userKey,
+      displayName: session.displayName,
+      email: session.email,
+    } as unknown as User;
+
+    setUser(userObj);
     setSyncError(null);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Sign-in could not be completed.';
-      if (!message.includes('popup-closed-by-user')) {
-        setSyncError(message);
+
+    // If existing user has saved settings in database, load them
+    if (session.settings) {
+      setSettings(session.settings);
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(session.settings));
+      } catch {
+        // ignore
       }
-    } finally {
-      setAuthBusy(false);
+    }
+
+    try {
+      localStorage.setItem(
+        GOOGLE_USER_KEY,
+        JSON.stringify({ uid: session.userKey, displayName: session.displayName, email: session.email })
+      );
+    } catch {
+      // ignore
+    }
+
+    showWarningToast(
+      isHindi
+        ? `✅ ${session.displayName || session.email} से जुड़ गए! सारा डेटा Firebase Realtime DB में सुरक्षित रहेगा।`
+        : `✅ Connected as ${session.displayName || session.email}! Data will sync to Firebase Realtime DB.`
+    );
+
+    // If it's a new user signing up, show the setup store interface!
+    // If it's an existing user logging in, do NOT show setup store interface.
+    if (session.isNewUser) {
+      setShowGetStarted(true);
+    } else {
+      setShowGetStarted(false);
     }
   };
 
   const handleSignOut = async () => {
     setAuthBusy(true);
     try {
-      await signOut(auth);
+      localStorage.removeItem(GOOGLE_USER_KEY);
+      setUser(null);
+      setCloudEntries([]);
+    } catch {
+      // ignore
     } finally {
       setAuthBusy(false);
     }
   };
 
+  // Reset sample entries (accessed from Settings or Get Started)
   const handleResetSampleData = async () => {
     setEditingEntry(null);
     setFilter('All');
@@ -358,21 +498,23 @@ export default function App() {
     setUndoBanner(null);
     setUndoSnapshot(null);
 
-    if (user) {
+    const fresh = getInitialSampleEntries();
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+    } catch {
+      // ignore
+    }
+    setLocalEntries([...fresh]);
+
+    if (user && !user.uid.startsWith('local-')) {
       try {
         await resetSampleEntriesInFirestore(user.uid);
-        setResetDone(true);
-        window.setTimeout(() => setResetDone(false), 2000);
       } catch (err) {
-        setSyncError(err instanceof Error ? err.message : String(err));
+        console.warn('Realtime DB reset fallback to local:', err);
       }
-      return;
     }
 
-    const fresh = getInitialSampleEntries();
-    setLocalEntries(fresh);
-    setResetDone(true);
-    window.setTimeout(() => setResetDone(false), 2000);
+    showWarningToast(isHindi ? 'नमूना डेटा रीसेट हुआ! 5 नई प्रविष्टियां तैयार हैं।' : 'Sample data reset! 5 demo entries loaded.');
   };
 
   const handleClearAllEntries = async () => {
@@ -383,45 +525,95 @@ export default function App() {
     setUndoBanner(null);
     setUndoSnapshot(null);
 
-    if (user) {
+    setLocalEntries([]);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+    } catch {
+      // ignore
+    }
+
+    if (user && !user.uid.startsWith('local-')) {
       try {
         await clearAllEntriesInFirestore(user.uid);
       } catch (err) {
         setSyncError(err instanceof Error ? err.message : String(err));
       }
-      return;
     }
-
-    setLocalEntries([]);
+    showWarningToast(isHindi ? 'खाते का सारा डेटा शून्य (0) कर दिया गया है।' : 'All entries cleared to zero.');
   };
 
+  // Called when Get Started finishes
+  const handleSaveGetStartedSettings = async (
+    nextSettings: ShopSettings,
+    initialDataChoice: 'zero' | 'sample' | 'keep'
+  ) => {
+    setSettings(nextSettings);
+
+    // Save settings locally
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(nextSettings));
+    } catch {
+      // ignore
+    }
+
+    // Save settings to Firebase Realtime DB for registered user
+    if (user && !user.uid.startsWith('local-')) {
+      try {
+        await saveUserSettingsInRealtimeDb(user.uid, nextSettings);
+      } catch (err) {
+        console.warn('Failed to sync settings to Realtime DB:', err);
+      }
+    }
+
+    if (initialDataChoice === 'zero') {
+      await handleClearAllEntries();
+      showWarningToast(isHindi ? 'खाता शून्य (0) से तैयार है! अब अपनी दुकान का नया हिसाब लिखें।' : 'Ledger initialized to zero - ready for your customers!');
+    } else if (initialDataChoice === 'sample') {
+      await handleResetSampleData();
+    }
+  };
+
+  /**
+   * Apply Repayment / Return:
+   * When someone returns money (e.g. "Ramesh, ₹400, वापस कर दिए"),
+   * this removes/settles the credit that was already assigned to Ramesh,
+   * logs the Cash repayment receipt, and updates account balance.
+   */
   const applyRepayment = (
     customerName: string,
     repayAmount: number,
     rawTranscript?: string
   ): { summary: string; snapshot: UndoSnapshot } => {
-    const qLower = customerName.toLowerCase();
+    const qLower = customerName.toLowerCase().trim();
+    const tokens = qLower
+      .split(/\s+/)
+      .filter((w) => w.length >= 2 && !/^(ji|bhai|bhaiya|didi|shri|mr|mrs|ne|se|ko)$/i.test(w));
+
     const matchingUdhaarEntries = entries
-      .filter(
-        (e) =>
-          e.paymentType === 'Udhaar' &&
-          e.amount > 0 &&
-          e.customerName.toLowerCase().includes(qLower)
-      )
+      .filter((e) => {
+        if (e.paymentType !== 'Udhaar' || e.amount <= 0) return false;
+        const nameLower = e.customerName.toLowerCase();
+        if (nameLower.includes(qLower) || qLower.includes(nameLower)) return true;
+        return tokens.some((t) => nameLower.includes(t));
+      })
       .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
     const totalPending = matchingUdhaarEntries.reduce((sum, e) => sum + e.amount, 0);
     const canonicalName = matchingUdhaarEntries[0]?.customerName || customerName;
 
     let remainingToDeduct = repayAmount;
-    const modifiedUpdates: Array<{ entry: LedgerEntry; nextAmount: number }> = [];
+    const modifiedUpdates: Array<{ entry: LedgerEntry; nextAmount: number; isSettled: boolean }> = [];
 
     for (const udhaarItem of matchingUdhaarEntries) {
       if (remainingToDeduct <= 0) break;
       const deduct = Math.min(udhaarItem.amount, remainingToDeduct);
       const nextAmount = udhaarItem.amount - deduct;
       remainingToDeduct -= deduct;
-      modifiedUpdates.push({ entry: udhaarItem, nextAmount });
+      modifiedUpdates.push({
+        entry: udhaarItem,
+        nextAmount,
+        isSettled: nextAmount === 0,
+      });
     }
 
     const actualDeducted = repayAmount - remainingToDeduct;
@@ -430,11 +622,11 @@ export default function App() {
     const nowIso = new Date().toISOString();
 
     const repaymentNote =
-      actualDeducted > 0
-        ? `Udhaar Repayment (Pending left: ${formatINR(remainingAfter)})`
-        : 'Udhaar Repayment Received';
+      remainingAfter === 0
+        ? 'उधारी चुकता (Udhaar Cleared)'
+        : `उधारी वापसी (बाकी: ${formatINR(remainingAfter)})`;
 
-    const snapshot: UndoSnapshot = user
+    const snapshot: UndoSnapshot = user && !user.uid.startsWith('local-')
       ? {
           cloudUserId: user.uid,
           createdEntryIds: [repaymentEntryId],
@@ -449,7 +641,7 @@ export default function App() {
         }
       : { localEntriesSnapshot: entries };
 
-    if (user) {
+    if (user && !user.uid.startsWith('local-')) {
       const ops: Promise<unknown>[] = [
         createLedgerEntry(user.uid, {
           id: repaymentEntryId,
@@ -460,10 +652,10 @@ export default function App() {
           saleDate: nowIso,
           rawTranscript,
         }),
-        ...modifiedUpdates.map(({ entry, nextAmount }) =>
+        ...modifiedUpdates.map(({ entry, nextAmount, isSettled }) =>
           updateLedgerEntry(user.uid, entry.id, {
             amount: nextAmount,
-            items: nextAmount === 0 ? `${entry.items} (Settled)` : entry.items,
+            items: isSettled ? `${entry.items} (Settled)` : entry.items,
           })
         ),
       ];
@@ -471,7 +663,7 @@ export default function App() {
         setSyncError(err instanceof Error ? err.message : String(err));
       });
     } else {
-      const updateMap = new Map(modifiedUpdates.map((m) => [m.entry.id, m.nextAmount]));
+      const updateMap = new Map(modifiedUpdates.map((m) => [m.entry.id, m]));
       const repaymentEntry: LedgerEntry = {
         id: repaymentEntryId,
         customerName: canonicalName,
@@ -485,12 +677,12 @@ export default function App() {
       setLocalEntries((prev) => [
         repaymentEntry,
         ...prev.map((item) => {
-          if (!updateMap.has(item.id)) return item;
-          const nextAmt = updateMap.get(item.id)!;
+          const mod = updateMap.get(item.id);
+          if (!mod) return item;
           return {
             ...item,
-            amount: nextAmt,
-            items: nextAmt === 0 ? `${item.items} (Settled)` : item.items,
+            amount: mod.nextAmount,
+            items: mod.isSettled ? `${item.items} (Settled)` : item.items,
             updatedAt: nowIso,
           };
         }),
@@ -498,9 +690,9 @@ export default function App() {
     }
 
     const summary =
-      actualDeducted > 0
-        ? `${canonicalName} repaid ${formatINR(repayAmount)} · Udhaar left: ${formatINR(remainingAfter)}`
-        : `${canonicalName} · ${formatINR(repayAmount)} repayment logged`;
+      remainingAfter === 0
+        ? `${canonicalName} ने ${formatINR(repayAmount)} लौटाए · उधारी खाता चुकता!`
+        : `${canonicalName} ने ${formatINR(repayAmount)} लौटाए · बाकी उधारी: ${formatINR(remainingAfter)}`;
 
     return { summary, snapshot };
   };
@@ -510,7 +702,7 @@ export default function App() {
     const parsed = parseHinglishTranscript(transcript, entries);
 
     if (!parsed) {
-      const msg = 'No speech or command detected. Please speak or type a sale.';
+      const msg = isHindi ? 'कोई आवाज या कमांड नहीं मिली। कृपया पुनः बोलें।' : 'No speech or command detected. Please speak or type a sale.';
       showWarningToast(msg);
       return { ok: false, kind: 'unrecognized', message: msg };
     }
@@ -545,8 +737,8 @@ export default function App() {
           kind: 'query',
           message:
             totalPending > 0
-              ? `${displayCustomer} has ${formatINR(totalPending)} pending Udhaar`
-              : `${displayCustomer} has ₹0 pending Udhaar`,
+              ? `${displayCustomer} पर ${formatINR(totalPending)} का उधार बाकी है`
+              : `${displayCustomer} पर ₹0 उधार बाकी है (खाता चुकता)`,
         };
       }
 
@@ -559,13 +751,13 @@ export default function App() {
       return {
         ok: true,
         kind: 'query',
-        message: `Showing ${targetFilter} ledger entries`,
+        message: `${targetFilter} खाता प्रविष्टियां दिखाई जा रही हैं`,
       };
     }
 
     if (parsed.kind === 'correction') {
       if (entries.length === 0) {
-        const msg = 'No existing entry found to update. Speak a new sale first.';
+        const msg = isHindi ? 'सुधारने के लिए कोई पुरानी प्रविष्टि नहीं मिली।' : 'No existing entry found to update.';
         showWarningToast(msg);
         return { ok: false, kind: 'correction', message: msg };
       }
@@ -587,7 +779,7 @@ export default function App() {
       const nextCustomer = parsed.updates.customerName ?? target.customerName;
       const nextItems = parsed.updates.items ?? target.items;
 
-      const snapshot: UndoSnapshot = user
+      const snapshot: UndoSnapshot = user && !user.uid.startsWith('local-')
         ? {
             cloudUserId: user.uid,
             restoredEntries: [
@@ -603,7 +795,7 @@ export default function App() {
           }
         : { localEntriesSnapshot: entries };
 
-      if (user) {
+      if (user && !user.uid.startsWith('local-')) {
         void updateLedgerEntry(user.uid, target.id, {
           customerName: nextCustomer,
           items: nextItems,
@@ -629,7 +821,7 @@ export default function App() {
       }
 
       const summary = `${nextCustomer} · ${formatINR(nextAmount)} · ${nextType}`;
-      showUndoBanner(`Corrected: ${summary}`, snapshot);
+      showUndoBanner(`बदलाव किया: ${summary}`, snapshot);
 
       return {
         ok: true,
@@ -638,47 +830,130 @@ export default function App() {
       };
     }
 
+    // 3. Repayment / Settlement Action
     if (parsed.kind === 'repayment') {
-      const qLower = parsed.customerName.toLowerCase();
-      const totalPending = entries
-        .filter(
-          (e) =>
-            e.paymentType === 'Udhaar' &&
-            e.amount > 0 &&
-            e.customerName.toLowerCase().includes(qLower)
-        )
-        .reduce((sum, e) => sum + e.amount, 0);
+      const targetAmt = parsed.amount ?? 0;
+      const hasCustomerName = Boolean(parsed.customerName && parsed.customerName.trim());
 
-      const repayAmount = parsed.isFullSettlement ? totalPending : (parsed.amount ?? 0);
+      // Named repayment: "Ramesh, ₹400, वापस कर दिए" / "Ramesh 400 lauta diye"
+      if (hasCustomerName) {
+        const qLower = parsed.customerName.toLowerCase().trim();
+        const tokens = qLower
+          .split(/\s+/)
+          .filter((w) => w.length >= 2 && !/^(ji|bhai|bhaiya|didi|shri|mr|mrs|ne|se|ko)$/i.test(w));
 
-      if (repayAmount <= 0) {
-        const msg =
-          parsed.isFullSettlement && totalPending === 0
-            ? `${parsed.customerName} has no pending Udhaar to settle.`
-            : 'Please mention the repayment amount (e.g. "Ramesh ne 100 wapas diye").';
-        showWarningToast(msg);
-        return { ok: false, kind: 'unrecognized', message: msg };
+        const matchingEntries = entries.filter((e) => {
+          if (e.paymentType !== 'Udhaar' || e.amount <= 0) return false;
+          const nameLower = e.customerName.toLowerCase();
+          if (nameLower.includes(qLower) || qLower.includes(nameLower)) return true;
+          return tokens.some((t) => nameLower.includes(t));
+        });
+
+        const totalPending = matchingEntries.reduce((sum, e) => sum + e.amount, 0);
+
+        const repayAmount = parsed.isFullSettlement ? totalPending : targetAmt;
+
+        if (repayAmount <= 0) {
+          const msg =
+            parsed.isFullSettlement && totalPending === 0
+              ? `${parsed.customerName} पर कोई उधार बाकी नहीं है।`
+              : 'कृपया वापसी की राशि बताएं (उदा. "रमेश, ₹400, वापस कर दिए")।';
+          showWarningToast(msg);
+          return { ok: false, kind: 'unrecognized', message: msg };
+        }
+
+        const { summary, snapshot } = applyRepayment(parsed.customerName, repayAmount, transcript);
+        showUndoBanner(`उधारी वापसी: ${summary}`, snapshot);
+
+        return {
+          ok: true,
+          kind: 'repayment',
+          message: summary,
+        };
       }
 
-      const { summary, snapshot } = applyRepayment(parsed.customerName, repayAmount, transcript);
-      showUndoBanner(`Repayment: ${summary}`, snapshot);
+      // Unnamed repayment: "₹400 have been returned" / "400 वापस कर दिए"
+      const pendingCustomers = groupPendingUdhaarByCustomer(entries);
+      const exactMatches = pendingCustomers.filter((c) => c.totalPending === targetAmt);
+
+      if (exactMatches.length === 1) {
+        // Exactly 1 customer has ₹400 credit: auto-resolve and remove credit!
+        const matchedName = exactMatches[0].customerName;
+        const { summary, snapshot } = applyRepayment(matchedName, targetAmt, transcript);
+        const resolvedMsg = `स्वतः पहचान: ${matchedName} पर ${formatINR(targetAmt)} उधार था, चुकता कर दिया गया!`;
+        showUndoBanner(resolvedMsg, snapshot);
+
+        return {
+          ok: true,
+          kind: 'repayment',
+          message: resolvedMsg,
+        };
+      }
+
+      if (exactMatches.length > 1) {
+        // Conflict! Multiple customers owe ₹400
+        setRepaymentConflict({
+          amount: targetAmt,
+          matchingCustomers: exactMatches,
+          allPendingCustomers: pendingCustomers,
+          rawTranscript: transcript,
+        });
+        const conflictMsg = `${formatINR(targetAmt)} का उधार एक से अधिक ग्राहकों पर है। कृपया ग्राहक चुनें।`;
+        showWarningToast(conflictMsg);
+
+        return {
+          ok: true,
+          kind: 'repayment',
+          message: conflictMsg,
+        };
+      }
+
+      // Check single entry match
+      const singleEntryMatches = entries.filter(
+        (e) => e.paymentType === 'Udhaar' && e.amount === targetAmt
+      );
+      const distinctNames = Array.from(new Set(singleEntryMatches.map((e) => e.customerName)));
+
+      if (distinctNames.length === 1) {
+        const matchedName = distinctNames[0];
+        const { summary, snapshot } = applyRepayment(matchedName, targetAmt, transcript);
+        const resolvedMsg = `स्वतः पहचान: ${matchedName} की ${formatINR(targetAmt)} उधारी चुकता की गई!`;
+        showUndoBanner(resolvedMsg, snapshot);
+
+        return {
+          ok: true,
+          kind: 'repayment',
+          message: resolvedMsg,
+        };
+      }
+
+      // No match: trigger dialog prompt
+      setRepaymentConflict({
+        amount: targetAmt,
+        matchingCustomers: [],
+        allPendingCustomers: pendingCustomers,
+        rawTranscript: transcript,
+      });
+
+      const notFoundMsg = `${formatINR(targetAmt)} वापसी प्राप्त हुई। कृपया चुनें किस ग्राहक ने यह पैसे लौटाए।`;
+      showWarningToast(notFoundMsg);
 
       return {
-        ok: true,
-        kind: 'repayment',
-        message: summary,
+        ok: false,
+        kind: 'unrecognized',
+        message: notFoundMsg,
       };
     }
 
-    // Create new entry (defaults to Cash if unspecified)
+    // 4. Create new entry
     const entryId = generateValidEntryId();
     const nowIso = new Date().toISOString();
 
-    const snapshot: UndoSnapshot = user
+    const snapshot: UndoSnapshot = user && !user.uid.startsWith('local-')
       ? { cloudUserId: user.uid, createdEntryIds: [entryId] }
       : { localEntriesSnapshot: entries };
 
-    if (user) {
+    if (user && !user.uid.startsWith('local-')) {
       void createLedgerEntry(user.uid, {
         id: entryId,
         customerName: parsed.customerName,
@@ -704,7 +979,7 @@ export default function App() {
     }
 
     const summary = `${parsed.customerName} · ${formatINR(parsed.amount)} · ${parsed.paymentType}`;
-    showUndoBanner(`Logged: ${summary}`, snapshot);
+    showUndoBanner(`दर्ज हुआ: ${summary}`, snapshot);
 
     return {
       ok: true,
@@ -723,7 +998,7 @@ export default function App() {
     const entryId = generateValidEntryId();
     const nowIso = new Date().toISOString();
 
-    if (user) {
+    if (user && !user.uid.startsWith('local-')) {
       void createLedgerEntry(user.uid, {
         id: entryId,
         customerName: data.customerName,
@@ -750,7 +1025,7 @@ export default function App() {
 
   const handleSaveEdit = (updated: LedgerEntry) => {
     setEditingEntry(null);
-    if (user) {
+    if (user && !user.uid.startsWith('local-')) {
       void updateLedgerEntry(user.uid, updated.id, {
         customerName: updated.customerName,
         items: updated.items,
@@ -766,7 +1041,7 @@ export default function App() {
   };
 
   const handleDeleteEntry = (id: string) => {
-    if (user) {
+    if (user && !user.uid.startsWith('local-')) {
       void deleteLedgerEntry(user.uid, id).catch((err) => {
         setSyncError(err instanceof Error ? err.message : String(err));
       });
@@ -796,6 +1071,15 @@ export default function App() {
     navigateTo('ledger');
   };
 
+  const handleLanguageSwitch = (nextLang: AppLanguage) => {
+    const nextMeta = SUPPORTED_LANGUAGES.find((l) => l.code === nextLang);
+    setSettings((prev) => ({
+      ...prev,
+      language: nextLang,
+      defaultLang: nextMeta?.speechCode || 'hi-IN',
+    }));
+  };
+
   const renderMobileNavIcon = (id: AppPage) => {
     switch (id) {
       case 'counter':
@@ -812,25 +1096,50 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col pb-20 md:pb-0">
-      {/* Top Bar (3-zone contract: Wordmark — 5 nav tabs — Primary action) */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 lg:gap-8">
-          <a
-            href="#counter"
-            onClick={(e) => {
-              e.preventDefault();
-              navigateTo('counter');
-            }}
-            className="font-display text-xl font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
-          >
-            BolKhata
-          </a>
+    <div className={`min-h-screen flex flex-col pb-20 md:pb-0 transition-colors ${currentTheme.id === 'dark' ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'} ${isCompactLang ? 'text-xs sm:text-sm' : ''}`}>
+      {/* Top Header Bar (Cleaned: NO visible reset button in header) */}
+      <header className={`sticky top-0 z-30 border-b backdrop-blur-md transition-colors ${currentTheme.id === 'dark' ? 'bg-slate-900/95 border-slate-800' : 'bg-white/95 border-slate-200'}`}>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-6">
+          {/* Logo & Shop Pill */}
+          <div className="flex items-center gap-3 shrink-0">
+            <a
+              href="#counter"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateTo('counter');
+              }}
+              className="font-display text-xl font-extrabold tracking-tight flex items-center gap-2"
+            >
+              <span
+                className="w-8 h-8 rounded-xl flex items-center justify-center text-white text-base shadow-xs"
+                style={{ backgroundColor: currentTheme.colorHex }}
+              >
+                🎙️
+              </span>
+              <span className={currentTheme.id === 'dark' ? 'text-white' : 'text-slate-900'}>
+                {t('app_name', currentLang)}
+              </span>
+            </a>
 
-          <nav
-            aria-label="Primary pages"
-            className="hidden md:flex items-center gap-1 lg:gap-2"
-          >
+            {/* Shop Profile Pill */}
+            <button
+              type="button"
+              onClick={() => setShowGetStarted(true)}
+              title={t('change_shop_tooltip', currentLang)}
+              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-semibold hover:opacity-85 transition-opacity cursor-pointer shrink-0"
+              style={{
+                borderColor: `${currentTheme.colorHex}40`,
+                backgroundColor: `${currentTheme.colorHex}15`,
+                color: currentTheme.id === 'dark' ? '#f8fafc' : currentTheme.colorHex,
+              }}
+            >
+              <span>{currentNiche.icon}</span>
+              <span className="max-w-[170px] truncate">{settings.shopName || t('setup_shop', currentLang)}</span>
+            </button>
+          </div>
+
+          {/* Desktop Navigation */}
+          <nav aria-label="Primary pages" className="hidden md:flex items-center gap-1">
             {NAV_ITEMS.map((item) => {
               const isActive = activePage === item.id;
               return (
@@ -839,111 +1148,142 @@ export default function App() {
                   type="button"
                   onClick={() => navigateTo(item.id)}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`px-3 py-2 min-h-[40px] text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-3 py-2 min-h-[40px] text-xs sm:text-sm font-semibold rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                     isActive
-                      ? 'text-teal-800 bg-teal-50'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                      ? currentTheme.navActive
+                      : currentTheme.id === 'dark'
+                        ? 'text-slate-400 hover:text-white hover:bg-slate-800'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                   }`}
                 >
-                  {item.label}
+                  {t(item.labelKey, currentLang) || item.defaultLabel}
                 </button>
               );
             })}
           </nav>
 
+          {/* Right Action Cluster (NO visible Reset button here) */}
           <div className="flex items-center gap-2 shrink-0">
-            {authReady &&
-              (user ? (
-                <button
-                  type="button"
-                  onClick={handleSignOut}
-                  disabled={authBusy}
-                  title="Sign out"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-slate-200 bg-white text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5 text-slate-500" />
-                  <span className="max-w-[96px] truncate">
-                    {user.displayName?.split(' ')[0] || 'Account'}
-                  </span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleSignIn}
-                  disabled={authBusy}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg bg-slate-900 text-white text-xs sm:text-sm font-semibold hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">
-                    {authBusy ? 'Signing in...' : 'Sign in'}
-                  </span>
-                </button>
-              ))}
+            {/* Full Regional Language Selector Dropdown (10 Indian Languages) */}
+            <div className="relative inline-flex items-center shrink-0">
+              <Globe className="w-3.5 h-3.5 text-amber-700 absolute left-2.5 pointer-events-none" />
+              <select
+                value={currentLang}
+                onChange={(e) => handleLanguageSwitch(e.target.value as AppLanguage)}
+                title={t('lang_title', currentLang)}
+                className="appearance-none pl-7 pr-6 py-1.5 min-h-[38px] rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 hover:bg-slate-50 cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-500 shadow-2xs"
+              >
+                {SUPPORTED_LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.flag} {lang.nativeName} ({lang.englishName})
+                  </option>
+                ))}
+              </select>
+            </div>
 
+            {/* Get Started / Profile Button */}
             <button
               type="button"
-              onClick={handleResetSampleData}
-              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => setShowGetStarted(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-xl border border-amber-300 bg-amber-50/90 text-amber-950 text-xs font-bold hover:bg-amber-100 transition-colors cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">
-                {resetDone ? 'Sample Data Reset' : 'Reset Sample Data'}
-              </span>
-              <span className="sm:hidden">{resetDone ? 'Reset' : 'Reset Demo'}</span>
+              <Sparkles className="w-3.5 h-3.5 text-amber-700" />
+              <span>{t('setup_shop', currentLang)}</span>
             </button>
+
+            {/* Auth Button */}
+            {user ? (
+              <button
+                type="button"
+                onClick={handleSignOut}
+                disabled={authBusy}
+                title={user.email || 'Google Account'}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <div className="w-4 h-4 rounded-full bg-emerald-600 text-white flex items-center justify-center text-[10px] font-bold">
+                  {user.displayName?.charAt(0) || 'G'}
+                </div>
+                <span className="max-w-[85px] truncate">
+                  {user.displayName?.split(' ')[0] || t('sign_in', currentLang)}
+                </span>
+                <LogOut className="w-3 h-3 text-slate-400" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSignIn}
+                disabled={authBusy}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>{authBusy ? t('connecting', currentLang) : t('sign_in', currentLang)}</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
-        {/* Cloud Sync Banner (dismissible / clean when signed out on counter/ledger) */}
-        {authReady && !user && activePage === 'counter' && (
-          <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-xs sm:text-sm text-slate-600">
-              <Cloud className="w-4 h-4 text-teal-700 shrink-0" />
-              <span>
-                Using local demo storage. Sign in with Google to save your khata entries in Firebase Firestore.
-              </span>
+      {/* Main Container */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+        {/* Test Mode Banner */}
+        {isTestMode && (
+          <div
+            role="status"
+            className="bg-blue-50 border border-blue-200 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 shadow-xs"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Cloud className="w-5 h-5 text-blue-600 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-blue-900">
+                  {t('test_mode_badge', currentLang)}
+                </p>
+                <p className="text-xs text-blue-700 mt-0.5">
+                  {t('test_mode_notice', currentLang)}
+                </p>
+              </div>
             </div>
             <button
               type="button"
               onClick={handleSignIn}
-              disabled={authBusy}
-              className="self-start sm:self-auto px-3.5 py-1.5 min-h-[36px] rounded-lg border border-slate-300 bg-slate-50 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 transition-colors cursor-pointer shrink-0"
             >
-              {authBusy ? 'Connecting...' : 'Sync with Google'}
+              <LogIn className="w-3.5 h-3.5" />
+              {t('sign_in', currentLang)}
             </button>
           </div>
         )}
 
-        {syncError && (
+        {/* Sync Error Banner (non-domain errors) */}
+        {syncError && !syncError.includes('auth/unauthorized-domain') && (
           <div
             role="alert"
-            className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 text-xs sm:text-sm text-rose-800"
+            className="bg-red-50 border border-red-200 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 shadow-xs"
           >
-            {syncError.includes('Quota exceeded')
-              ? 'Firestore daily free-tier quota exceeded. Your quota resets tomorrow.'
-              : `Firebase sync error: ${syncError}`}
+            <p className="text-sm font-medium text-red-800">{syncError}</p>
+            <button
+              type="button"
+              onClick={() => setSyncError(null)}
+              className="px-3 py-1.5 rounded-lg border border-red-200 bg-white text-xs font-medium text-red-700 hover:bg-red-50 cursor-pointer"
+            >
+              ✕
+            </button>
           </div>
         )}
 
-        {/* Loading state for authenticated initial Firestore load */}
+        {/* Loading State */}
         {user && cloudLoading ? (
           <section
             aria-label="Loading khata data"
-            className="bg-white border border-slate-200 rounded-xl p-6 space-y-3"
+            className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3"
           >
             <div className="h-5 w-40 bg-slate-100 rounded animate-pulse" />
-            <div className="h-12 w-full bg-slate-100 rounded animate-pulse" />
-            <div className="h-12 w-full bg-slate-100 rounded animate-pulse" />
             <div className="h-12 w-full bg-slate-100 rounded animate-pulse" />
           </section>
         ) : (
           <>
             {activePage === 'counter' && (
               <div className="space-y-6">
-                <SummaryCards entries={entries} onNavigateFilter={handleSummaryCardNavigate} />
+                <SummaryCards entries={entries} onNavigateFilter={handleSummaryCardNavigate} lang={currentLang} />
 
                 <VoiceConsole
                   entries={entries}
@@ -953,6 +1293,7 @@ export default function App() {
                   warningToast={warningToast}
                   onDismissWarning={() => setWarningToast(null)}
                   defaultLang={settings.defaultLang}
+                  lang={currentLang}
                 />
 
                 <CustomerUdhaarSummaryBar
@@ -960,39 +1301,40 @@ export default function App() {
                   activeCustomerFilter={highlightedCustomer || ''}
                   onSelectCustomer={handleSelectCustomerSummary}
                   shopName={settings.shopName}
+                  lang={currentLang}
                 />
 
                 {/* Compact Recent Activity Preview */}
                 <section
                   aria-label="Recent transactions"
-                  className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+                  className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs"
                 >
                   <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
                     <div>
                       <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                        Recent Activity
+                        {t('recent_activity', currentLang)}
                       </h2>
                       <p className="text-xs text-slate-500">
-                        Latest {Math.min(entries.length, 4)} entries · Open full ledger to search or export
+                        {`${t('recent_activity', currentLang)} · ${t('recent_sub', currentLang)}`}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => navigateTo('ledger')}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg border border-slate-200 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 hover:bg-slate-50 cursor-pointer"
                     >
-                      <span>View All ({entries.length})</span>
+                      <span>{t('view_all', currentLang)} ({entries.length})</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
                   {entries.length === 0 ? (
                     <div className="p-8 text-center text-sm text-slate-500">
-                      No entries logged yet. Tap the microphone above to record your first sale.
+                      {t('no_entries', currentLang)}
                     </div>
                   ) : (
                     <div className="divide-y divide-slate-100">
-                      {entries.slice(0, 4).map((entry) => (
+                      {entries.slice(0, 5).map((entry) => (
                         <div
                           key={entry.id}
                           className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
@@ -1024,15 +1366,15 @@ export default function App() {
                                     : 'text-emerald-700'
                                 }`}
                               >
-                                {entry.paymentType}
+                                {entry.paymentType === 'Udhaar' ? t('credit_due', currentLang) : t('received', currentLang)}
                               </p>
                             </div>
                             <button
                               type="button"
                               onClick={() => setEditingEntry(entry)}
-                              className="px-2.5 py-1.5 min-h-[34px] rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                              className="px-2.5 py-1.5 min-h-[34px] rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
                             >
-                              Edit
+                              {t('edit', currentLang)}
                             </button>
                           </div>
                         </div>
@@ -1065,6 +1407,7 @@ export default function App() {
                 onEdit={(entry) => setEditingEntry(entry)}
                 onDelete={handleDeleteEntry}
                 shopName={settings.shopName}
+                lang={currentLang}
               />
             )}
 
@@ -1074,7 +1417,7 @@ export default function App() {
                 shopName={settings.shopName}
                 onRecordRepayment={(customerName, amount) => {
                   const { summary, snapshot } = applyRepayment(customerName, amount);
-                  showUndoBanner(`Repayment: ${summary}`, snapshot);
+                  showUndoBanner(`उधारी वापसी: ${summary}`, snapshot);
                 }}
                 onOpenInLedger={(customerName) => {
                   setFilter('All');
@@ -1098,16 +1441,17 @@ export default function App() {
                 onSignOut={handleSignOut}
                 onResetSampleData={handleResetSampleData}
                 onClearAllEntries={handleClearAllEntries}
+                onOpenGetStarted={() => setShowGetStarted(true)}
               />
             )}
           </>
         )}
       </main>
 
-      {/* Mobile Bottom Tab Bar (<= 15% mobile viewport height) */}
+      {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Mobile page navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-lg"
       >
         <div className="grid grid-cols-5 h-16">
           {NAV_ITEMS.map((item) => {
@@ -1118,18 +1462,19 @@ export default function App() {
                 type="button"
                 onClick={() => navigateTo(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[11px] font-semibold transition-colors cursor-pointer ${
-                  isActive ? 'text-teal-700' : 'text-slate-500 hover:text-slate-800'
+                className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${isCompactLang ? 'text-[9.5px]' : 'text-[11px]'} font-semibold transition-colors cursor-pointer px-0.5 ${
+                  isActive ? 'text-amber-700' : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 {renderMobileNavIcon(item.id)}
-                <span>{item.shortLabel}</span>
+                <span className="truncate max-w-[62px]">{t(item.labelKey, currentLang) || item.defaultLabel}</span>
               </button>
             );
           })}
         </div>
       </nav>
 
+      {/* Edit Entry Modal */}
       {editingEntry && (
         <EditEntryModal
           entry={editingEntry}
@@ -1138,10 +1483,55 @@ export default function App() {
         />
       )}
 
+      {/* Manual Add Entry Modal */}
       {showAddModal && (
         <AddEntryModal
           onAdd={handleAddManualEntry}
           onClose={() => setShowAddModal(false)}
+        />
+      )}
+
+      {/* Get Started / Onboarding / Shop Setup Modal */}
+      {showGetStarted && (
+        <GetStartedModal
+          currentSettings={settings}
+          onSaveSettings={handleSaveGetStartedSettings}
+          user={user}
+          onClose={() => setShowGetStarted(false)}
+          isFirstTime={false}
+        />
+      )}
+
+      {/* Auth Modal (Email+Password / Google Sign-In) */}
+      {showAuthModal && (
+        <AuthModal
+          isOpen={showAuthModal}
+          onClose={() => setShowAuthModal(false)}
+          lang={currentLang}
+          onSuccess={handleAuthSuccess}
+          initialTab={authModalInitialTab}
+          isRestrictedPrompt={isRestrictedPrompt}
+          restrictedFeatureName={restrictedFeatureName}
+          onContinueTesting={() => {
+            setShowAuthModal(false);
+          }}
+        />
+      )}
+
+      {/* Unnamed Repayment Resolution / Conflict Modal */}
+      {repaymentConflict && (
+        <UnnamedRepaymentModal
+          conflict={repaymentConflict}
+          onResolve={(customerName, amount) => {
+            const { summary, snapshot } = applyRepayment(
+              customerName,
+              amount,
+              repaymentConflict.rawTranscript
+            );
+            showUndoBanner(`उधारी वापसी: ${summary}`, snapshot);
+            setRepaymentConflict(null);
+          }}
+          onClose={() => setRepaymentConflict(null)}
         />
       )}
     </div>

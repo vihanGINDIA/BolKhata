@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Pencil, Trash2, MessageCircle, Check, Search, X } from 'lucide-react';
-import { LedgerEntry, PaymentType } from '../types/ledger';
+import { AppLanguage, LedgerEntry, PaymentType } from '../types/ledger';
 import { buildWhatsAppReminder, formatEntryTime, formatINR } from '../utils/hinglishParser';
+import { t } from '../utils/languages';
 
 export type LedgerFilter = 'All' | PaymentType;
 
@@ -16,6 +17,7 @@ interface LedgerTableProps {
   onEdit: (entry: LedgerEntry) => void;
   onDelete: (id: string) => void;
   shopName?: string;
+  lang?: AppLanguage;
 }
 
 export function LedgerTable({
@@ -29,6 +31,7 @@ export function LedgerTable({
   onEdit,
   onDelete,
   shopName,
+  lang = 'hi',
 }: LedgerTableProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -94,6 +97,8 @@ export function LedgerTable({
             const count =
               tab === 'All' ? entries.length : tab === 'Udhaar' ? udhaarCount : cashCount;
             const active = filter === tab;
+            const tabLabel =
+              tab === 'All' ? t('all_filter', lang) : tab === 'Udhaar' ? t('udhaar_filter', lang) : t('cash_filter', lang);
             return (
               <button
                 key={tab}
@@ -107,7 +112,7 @@ export function LedgerTable({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {tab} ({count})
+                {tabLabel} ({count})
               </button>
             );
           })}
@@ -119,7 +124,7 @@ export function LedgerTable({
             type="search"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search name or item..."
+            placeholder={t('search_placeholder', lang)}
             aria-label="Search ledger entries"
             className="w-full min-h-[40px] pl-9 pr-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
           />
@@ -243,12 +248,12 @@ export function LedgerTable({
                             {copiedId === entry.id ? (
                               <>
                                 <Check className="w-3.5 h-3.5" />
-                                <span>Copied!</span>
+                                <span>{t('copied', lang)}</span>
                               </>
                             ) : (
                               <>
                                 <MessageCircle className="w-3.5 h-3.5" />
-                                <span>Copy WhatsApp Reminder</span>
+                                <span>{t('whatsapp_reminder', lang)}</span>
                               </>
                             )}
                           </button>
@@ -257,17 +262,17 @@ export function LedgerTable({
                           type="button"
                           onClick={() => onEdit(entry)}
                           aria-label={`Edit ${entry.customerName} entry`}
-                          title="Edit entry"
+                          title={t('edit', lang)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-md border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
-                          <span>Edit</span>
+                          <span>{t('edit', lang)}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => onDelete(entry.id)}
                           aria-label={`Delete ${entry.customerName} entry`}
-                          title="Delete entry"
+                          title={t('delete_btn', lang)}
                           className="inline-flex items-center justify-center p-2 min-h-[36px] min-w-[36px] rounded-md border border-slate-200 text-slate-500 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -333,12 +338,12 @@ export function LedgerTable({
                       {copiedId === entry.id ? (
                         <>
                           <Check className="w-3.5 h-3.5" />
-                          <span>Copied!</span>
+                          <span>{t('copied', lang)}</span>
                         </>
                       ) : (
                         <>
                           <MessageCircle className="w-3.5 h-3.5" />
-                          <span>Copy WhatsApp Reminder</span>
+                          <span>{t('whatsapp_reminder', lang)}</span>
                         </>
                       )}
                     </button>
@@ -349,7 +354,7 @@ export function LedgerTable({
                     className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
                     <Pencil className="w-3.5 h-3.5" />
-                    <span>Edit</span>
+                    <span>{t('edit', lang)}</span>
                   </button>
                   <button
                     type="button"
@@ -357,7 +362,7 @@ export function LedgerTable({
                     className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-slate-200 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete</span>
+                    <span>{t('delete_btn', lang)}</span>
                   </button>
                 </div>
               </div>

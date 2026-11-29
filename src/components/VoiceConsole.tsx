@@ -12,10 +12,9 @@ import {
   Search,
 } from 'lucide-react';
 import { DEMO_SAMPLE_PHRASES } from '../data/sampleEntries';
-import { LedgerEntry, VoiceStatus } from '../types/ledger';
+import { AppLanguage, LedgerEntry, SpeechLang, VoiceStatus } from '../types/ledger';
 import { formatINR, parseHinglishTranscript } from '../utils/hinglishParser';
-
-type SpeechLang = 'en-IN' | 'hi-IN';
+import { t } from '../utils/languages';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -85,6 +84,7 @@ interface VoiceConsoleProps {
   warningToast: string | null;
   onDismissWarning: () => void;
   defaultLang?: SpeechLang;
+  lang?: AppLanguage;
 }
 
 const COUNTER_MODE_PAUSE_MS = 1500;
@@ -96,7 +96,8 @@ export function VoiceConsole({
   onUndo,
   warningToast,
   onDismissWarning,
-  defaultLang = 'en-IN',
+  defaultLang = 'hi-IN',
+  lang = 'hi',
 }: VoiceConsoleProps) {
   const [transcript, setTranscript] = useState('');
   const [speechLang, setSpeechLang] = useState<SpeechLang>(defaultLang);
@@ -476,10 +477,10 @@ export function VoiceConsole({
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-5 border-b border-slate-100">
         <div>
           <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
-            Speak or Dictate Sale Entry
+            {t('speak_prompt', lang)}
           </h1>
           <p className="mt-0.5 text-sm text-slate-500">
-            Auto-routes new sales, self-corrections, udhaar repayments, and balance queries.
+            {t('speak_sub', lang)}
           </p>
         </div>
 
@@ -490,6 +491,17 @@ export function VoiceConsole({
         >
           <button
             type="button"
+            onClick={() => handleLanguageChange('hi-IN')}
+            className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              speechLang === 'hi-IN'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            हिन्दी (hi-IN)
+          </button>
+          <button
+            type="button"
             onClick={() => handleLanguageChange('en-IN')}
             className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               speechLang === 'en-IN'
@@ -498,17 +510,6 @@ export function VoiceConsole({
             }`}
           >
             Hinglish (en-IN)
-          </button>
-          <button
-            type="button"
-            onClick={() => handleLanguageChange('hi-IN')}
-            className={`px-3 py-1.5 min-h-[36px] text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              speechLang === 'hi-IN'
-                ? 'bg-white text-slate-900 shadow-xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Hindi (hi-IN)
           </button>
         </div>
       </div>
@@ -535,20 +536,20 @@ export function VoiceConsole({
             role="switch"
             aria-checked={counterMode}
             onClick={handleToggleCounterMode}
-            className={`inline-flex items-center gap-2.5 px-4 py-2.5 min-h-[48px] rounded-xl border text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-2.5 px-4 py-2.5 min-h-[48px] rounded-xl border text-xs sm:text-sm font-semibold transition-colors shrink-0 cursor-pointer ${
               counterMode
                 ? 'bg-teal-700 border-teal-700 text-white hover:bg-teal-800'
                 : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
             }`}
           >
             <Radio className="w-4 h-4 shrink-0" />
-            <span>Counter Mode (Hands-Free)</span>
+            <span>{t('counter_mode', lang)}</span>
             <span
               className={`ml-1 text-[11px] font-bold px-1.5 py-0.5 rounded ${
                 counterMode ? 'bg-teal-900/40 text-white' : 'bg-slate-200 text-slate-700'
               }`}
             >
-              {counterMode ? 'ON' : 'OFF'}
+              {counterMode ? t('on_label', lang) : t('off_label', lang)}
             </span>
           </button>
         </div>
@@ -561,9 +562,9 @@ export function VoiceConsole({
           >
             {isListening
               ? counterMode
-                ? 'Counter Mode Listening... Tap to pause'
-                : 'Listening... Tap to stop'
-              : 'Tap to Speak'}
+                ? t('counter_listening', lang)
+                : t('listening', lang)
+              : t('tap_to_speak', lang)}
           </button>
 
           {status.state === 'listening' && (
@@ -627,7 +628,7 @@ export function VoiceConsole({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-md bg-white border border-emerald-300 text-xs font-bold text-slate-900 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Undo2 className="w-3.5 h-3.5" />
-              <span>Undo</span>
+              <span>{t('undo', lang)}</span>
             </button>
           </div>
         )}
@@ -647,7 +648,7 @@ export function VoiceConsole({
               onClick={onDismissWarning}
               className="px-2.5 py-1 min-h-[32px] rounded text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Dismiss
+              {t('dismiss', lang)}
             </button>
           </div>
         )}
@@ -656,7 +657,7 @@ export function VoiceConsole({
       {/* Live Transcript / Dictation Input Box */}
       <div className="space-y-2.5">
         <label htmlFor="bolkhata-transcript" className="block text-xs font-semibold text-slate-600">
-          Live Transcript / Dictation Box (supports direct typing & Wispr Flow)
+          {t('live_transcript', lang)}
         </label>
         <div className="flex flex-col sm:flex-row gap-2.5">
           <textarea
@@ -666,7 +667,11 @@ export function VoiceConsole({
             value={transcript}
             onChange={(e) => setTranscript(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder='e.g. "Ramesh ko 250 udhaar", "Ramesh ne 100 wapas diye", or "make it 200"'
+            placeholder={
+              lang === 'hi'
+                ? 'उदा. "रमेश, ₹400, वापस कर दिए", "रमेश 400 वापस", "रमेश को 250 उधार", "विक्रम 1 हजार उधार"'
+                : 'e.g. "Ramesh, ₹400, वापस कर दिए", "Ramesh ko 250 udhaar", or "₹400 have been returned"'
+            }
             className="flex-1 w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-sm sm:text-base text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15 resize-none"
           />
           <button
@@ -675,7 +680,7 @@ export function VoiceConsole({
             disabled={!transcript.trim()}
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed"
           >
-            <span>Run Command</span>
+            <span>{t('run_command', lang)}</span>
             <CornerDownLeft className="w-4 h-4" />
           </button>
         </div>

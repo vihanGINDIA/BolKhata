@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Download, Plus } from 'lucide-react';
-import { LedgerEntry } from '../types/ledger';
+import { AppLanguage, LedgerEntry } from '../types/ledger';
 import { exportEntriesToCSV, formatINR } from '../utils/hinglishParser';
+import { t } from '../utils/languages';
 import { LedgerFilter, LedgerTable } from './LedgerTable';
 
 type DateRangeFilter = 'all' | 'today' | '7d';
@@ -19,6 +20,7 @@ interface LedgerPageProps {
   onEdit: (entry: LedgerEntry) => void;
   onDelete: (id: string) => void;
   shopName?: string;
+  lang?: AppLanguage;
 }
 
 export function LedgerPage({
@@ -33,6 +35,7 @@ export function LedgerPage({
   onEdit,
   onDelete,
   shopName,
+  lang = 'hi',
 }: LedgerPageProps) {
   const [dateRange, setDateRange] = useState<DateRangeFilter>('all');
   const [sortBy, setSortBy] = useState<SortOption>('newest');
@@ -72,10 +75,10 @@ export function LedgerPage({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            Khata Ledger
+            {t('ledger_title', lang)}
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Search, filter, edit, export, and send WhatsApp reminders across all sales.
+            {t('ledger_desc', lang)}
           </p>
         </div>
 
@@ -87,7 +90,7 @@ export function LedgerPage({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-lg border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            <span>Export CSV</span>
+            <span>{t('export_csv', lang)}</span>
           </button>
 
           <button
@@ -96,7 +99,7 @@ export function LedgerPage({
             className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-lg bg-teal-700 text-white text-xs sm:text-sm font-semibold hover:bg-teal-800 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Add Entry</span>
+            <span>{t('add_entry', lang)}</span>
           </button>
         </div>
       </div>
@@ -111,9 +114,9 @@ export function LedgerPage({
           >
             {(
               [
-                { id: 'all', label: 'All Time' },
-                { id: 'today', label: 'Today' },
-                { id: '7d', label: 'Last 7 Days' },
+                { id: 'all', label: t('all_time', lang) },
+                { id: 'today', label: t('today_label', lang) },
+                { id: '7d', label: t('last_7d', lang) },
               ] as const
             ).map((opt) => (
               <button
@@ -132,28 +135,28 @@ export function LedgerPage({
           </div>
 
           <label className="inline-flex items-center gap-2 text-xs text-slate-600">
-            <span className="font-medium">Sort:</span>
+            <span className="font-medium">{t('sort_label', lang)}</span>
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as SortOption)}
               className="min-h-[36px] px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800 focus:border-teal-700 focus:outline-none"
             >
-              <option value="newest">Newest First</option>
-              <option value="amount-desc">Highest Amount</option>
-              <option value="name-asc">Customer A–Z</option>
+              <option value="newest">{t('sort_newest', lang)}</option>
+              <option value="amount-desc">{t('sort_amount', lang)}</option>
+              <option value="name-asc">{t('sort_name', lang)}</option>
             </select>
           </label>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs sm:text-sm">
           <div>
-            <span className="text-slate-500">Period Udhaar: </span>
+            <span className="text-slate-500">{t('total_udhaar', lang)}: </span>
             <span className="font-mono tabular-nums font-bold text-amber-700">
               {formatINR(totals.udhaar)}
             </span>
           </div>
           <div>
-            <span className="text-slate-500">Period Cash: </span>
+            <span className="text-slate-500">{t('total_cash', lang)}: </span>
             <span className="font-mono tabular-nums font-bold text-emerald-700">
               {formatINR(totals.cash)}
             </span>
@@ -173,6 +176,7 @@ export function LedgerPage({
         onEdit={onEdit}
         onDelete={onDelete}
         shopName={shopName}
+        lang={lang}
       />
     </div>
   );

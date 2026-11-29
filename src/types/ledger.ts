@@ -2,11 +2,39 @@ export type PaymentType = 'Udhaar' | 'Cash';
 
 export type AppPage = 'counter' | 'ledger' | 'customers' | 'analytics' | 'settings';
 
-export type SpeechLang = 'en-IN' | 'hi-IN';
+export type SpeechLang = 'en-IN' | 'hi-IN' | 'bn-IN' | 'ta-IN' | 'te-IN' | 'mr-IN' | 'gu-IN' | 'kn-IN' | 'ml-IN' | 'pa-IN';
+
+export type AppTheme = 'saffron' | 'emerald' | 'blue' | 'dark' | 'violet';
+
+export type AppLanguage = 'en' | 'hi' | 'bn' | 'ta' | 'te' | 'mr' | 'gu' | 'kn' | 'ml' | 'pa';
+
+export type ShopNiche =
+  | 'kirana'
+  | 'vegetable'
+  | 'tea'
+  | 'dairy'
+  | 'bakery'
+  | 'garments'
+  | 'hardware'
+  | 'vendor'
+  | 'wholesale'
+  | 'other';
 
 export interface ShopSettings {
   shopName: string;
+  ownerName?: string;
+  shopNiche?: ShopNiche;
+  theme?: AppTheme;
+  language?: AppLanguage;
   defaultLang: SpeechLang;
+  isOnboarded?: boolean;
+}
+
+export interface UnnamedRepaymentConflict {
+  amount: number;
+  matchingCustomers: Array<{ customerName: string; totalPending: number }>;
+  allPendingCustomers: Array<{ customerName: string; totalPending: number }>;
+  rawTranscript?: string;
 }
 
 export interface LedgerEntry {

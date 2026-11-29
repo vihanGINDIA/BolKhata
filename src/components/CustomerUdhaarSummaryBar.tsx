@@ -1,17 +1,19 @@
 import { useMemo, useState } from 'react';
 import { Check, MessageCircle } from 'lucide-react';
-import { LedgerEntry } from '../types/ledger';
+import { AppLanguage, LedgerEntry } from '../types/ledger';
 import {
   buildCustomerSummaryReminder,
   formatINR,
   groupPendingUdhaarByCustomer,
 } from '../utils/hinglishParser';
+import { t } from '../utils/languages';
 
 interface CustomerUdhaarSummaryBarProps {
   entries: LedgerEntry[];
   activeCustomerFilter: string;
   onSelectCustomer: (customerName: string) => void;
   shopName?: string;
+  lang?: AppLanguage;
 }
 
 export function CustomerUdhaarSummaryBar({
@@ -19,6 +21,7 @@ export function CustomerUdhaarSummaryBar({
   activeCustomerFilter,
   onSelectCustomer,
   shopName,
+  lang = 'hi',
 }: CustomerUdhaarSummaryBarProps) {
   const [copiedCustomer, setCopiedCustomer] = useState<string | null>(null);
 
@@ -63,15 +66,14 @@ export function CustomerUdhaarSummaryBar({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pb-3 border-b border-slate-100">
         <div>
           <h2 className="text-sm sm:text-base font-bold tracking-tight text-slate-900">
-            Pending Udhaar by Customer
+            {t('pending_udhaar_title', lang)}
           </h2>
           <p className="text-xs text-slate-500">
-            Auto-grouped credit balances · Tap a customer to filter or send a 1-tap reminder
+            {t('pending_udhaar_sub', lang)}
           </p>
         </div>
-        <span className="text-xs font-medium text-amber-700 tabular-nums">
-          {customerSummaries.length}{' '}
-          {customerSummaries.length === 1 ? 'customer owes' : 'customers owe'}
+        <span className="text-xs font-semibold text-amber-800 tabular-nums bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
+          {`${customerSummaries.length} ${t('customers_owe', lang)}`}
         </span>
       </div>
 
@@ -105,7 +107,7 @@ export function CustomerUdhaarSummaryBar({
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>
-                    {item.entryCount} {item.entryCount === 1 ? 'entry' : 'entries'}
+                    {item.entryCount} {item.entryCount === 1 ? t('entry_word', lang) : t('entries_word', lang)}
                   </span>
                 </div>
               </button>
@@ -124,12 +126,12 @@ export function CustomerUdhaarSummaryBar({
                 {isCopied ? (
                   <>
                     <Check className="w-3.5 h-3.5" />
-                    <span>Copied!</span>
+                    <span>{t('copied', lang)}</span>
                   </>
                 ) : (
                   <>
                     <MessageCircle className="w-3.5 h-3.5" />
-                    <span>Copy Reminder</span>
+                    <span>{t('copy_reminder', lang)}</span>
                   </>
                 )}
               </button>
