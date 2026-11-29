@@ -16,21 +16,31 @@ export function UnnamedRepaymentModal({
 }: UnnamedRepaymentModalProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [customName, setCustomName] = useState('');
+  const [amountInput, setAmountInput] = useState(conflict.amount > 0 ? String(conflict.amount) : '');
+  const [selectedCustomer, setSelectedCustomer] = useState('');
 
   const hasExactMatches = conflict.matchingCustomers.length > 0;
+  const needsAmount = conflict.amount <= 0;
 
   const filteredAll = conflict.allPendingCustomers.filter((c) =>
     c.customerName.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   const handleSelectCustomer = (name: string) => {
+    if (needsAmount) {
+      setSelectedCustomer(name);
+      setCustomName(name);
+      return;
+    }
     onResolve(name, conflict.amount);
   };
 
   const handleCustomSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customName.trim()) return;
-    onResolve(customName.trim(), conflict.amount);
+    const name = selectedCustomer || customName.trim();
+    const amount = needsAmount ? Number(amountInput) : conflict.amount;
+    if (!name || !Number.isFinite(amount) || amount <= 0) return;
+    onResolve(name, amount);
   };
 
   return (
@@ -49,7 +59,7 @@ export function UnnamedRepaymentModal({
             </div>
             <div>
               <h2 id="unnamed-repay-title" className="text-base font-bold text-slate-900">
-                {formatINR(conflict.amount)} Repayment Received
+                {needsAmount ? 'Record a Repayment' : `${formatINR(conflict.amount)} Repayment Received`}
               </h2>
               <p className="text-xs text-slate-600">
                 {hasExactMatches
@@ -71,7 +81,7 @@ export function UnnamedRepaymentModal({
         {/* Modal Content */}
         <div className="p-6 overflow-y-auto space-y-5 flex-1">
           {/* Conflicting Exact Matches */}
-          {hasExactMatches && (
+            {hasExactMatches && !needsAmount && (
             <div>
               <span className="block text-xs font-bold text-amber-900 uppercase tracking-wider mb-2">
                 Matching Customers Owing {formatINR(conflict.amount)}
@@ -102,8 +112,8 @@ export function UnnamedRepaymentModal({
 
           {/* All other customers with pending credit */}
           <div>
-            <span className="block text-xs font-semibold text-slate-600 mb-2">
-              {hasExactMatches ? 'Or choose another customer:' : 'Customers with Pending Udhaar:'}
+              <span className="block text-xs font-semibold text-slate-600 mb-2">
+              {hasExactMatches && !needsAmount ? 'Or choose another customer:' : 'Customers with Pending Udhaar:'}
             </span>
 
             {conflict.allPendingCustomers.length > 3 && (
@@ -143,9 +153,9 @@ export function UnnamedRepaymentModal({
           </div>
 
           {/* Type any other customer name */}
-          <form onSubmit={handleCustomSubmit} className="pt-2 border-t border-slate-100">
+          <form onSubmit={handleCustomSubmit} className="pt-2 border-t border-slate-100 space-y-2">
             <label htmlFor="custom-customer-name" className="block text-xs font-semibold text-slate-600 mb-1.5">
-              Or enter custom customer name:
+              {needsAmount ? 'Customer name:' : 'Or enter custom customer name:'}
             </label>
             <div className="flex gap-2">
               <input
@@ -153,17 +163,36 @@ export function UnnamedRepaymentModal({
                 type="text"
                 placeholder="e.g. Ramesh"
                 value={customName}
-                onChange={(e) => setCustomName(e.target.value)}
+                onChange={(e) => { setCustomName(e.target.value); setSelectedCustomer(''); }}
                 className="flex-1 min-h-[38px] px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none"
               />
-              <button
+              {!needsAmount && <button
                 type="submit"
                 disabled={!customName.trim()}
                 className="px-4 py-1.5 min-h-[38px] rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
               >
                 Apply
-              </button>
+              </button>}
             </div>
+            {needsAmount && (
+              <div className="flex gap-2">
+                <input
+                  aria-label="Repayment amount"
+                  type="number"
+                  min="1"
+                  step="0.01"
+                  value={amountInput}
+                  onChange={(e) => setAmountInput(e.target.value)}
+                  placeholder="Amount returned"
+                  className="flex-1 min-h-[40px] px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!(selectedCustomer || customName.trim()) || Number(amountInput) <= 0}
+                  className="px-4 py-2 min-h-[40px] rounded-lg bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                >Record</button>
+              </div>
+            )}
           </form>
         </div>
 
@@ -171,7 +200,7 @@ export function UnnamedRepaymentModal({
         <div className="px-6 py-3.5 border-t border-slate-100 bg-slate-50 flex items-center justify-between">
           <span className="text-xs text-slate-500 inline-flex items-center gap-1">
             <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
-            <span>Amount: {formatINR(conflict.amount)}</span>
+            <span>{needsAmount ? 'Choose a customer and amount' : `Amount: ${formatINR(conflict.amount)}`}</span>
           </span>
           <button
             type="button"

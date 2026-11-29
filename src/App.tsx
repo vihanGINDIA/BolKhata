@@ -37,6 +37,7 @@ import { SummaryCards } from './components/SummaryCards';
 import { UnnamedRepaymentModal } from './components/UnnamedRepaymentModal';
 import {
   ProcessTranscriptOutcome,
+  PendingVoiceCommand,
   UndoBannerInfo,
   VoiceConsole,
 } from './components/VoiceConsole';
@@ -181,6 +182,7 @@ export default function App() {
 
   const [localEntries, setLocalEntries] = useState<LedgerEntry[]>(loadLocalEntries);
   const [cloudEntries, setCloudEntries] = useState<LedgerEntry[]>([]);
+  const [pendingVoiceEntries, setPendingVoiceEntries] = useState<PendingVoiceCommand[]>([]);
   const [cloudLoading, setCloudLoading] = useState(false);
 
   const [filter, setFilter] = useState<LedgerFilter>('All');
@@ -697,7 +699,7 @@ export default function App() {
     return { summary, snapshot };
   };
 
-  const handleProcessTranscript = (transcript: string): ProcessTranscriptOutcome => {
+  const handleProcessTranscript = (transcript: string, confirmed = false): ProcessTranscriptOutcome => {
     setWarningToast(null);
     const parsed = parseHinglishTranscript(transcript, entries);
 
@@ -753,6 +755,29 @@ export default function App() {
         kind: 'query',
         message: `${targetFilter} खाता प्रविष्टियां दिखाई जा रही हैं`,
       };
+    }
+
+    if (!confirmed && (parsed.kind === 'create' || parsed.kind === 'repayment' || parsed.kind === 'correction')) {
+      const pendingCommand: PendingVoiceCommand = {
+        id: generateValidEntryId(),
+        title: parsed.kind === 'create'
+          ? `${parsed.customerName} · ${formatINR(parsed.amount)}`
+          : parsed.kind === 'repayment'
+          ? parsed.amount === null && !parsed.isFullSettlement
+            ? 'Open Repayment Window'
+            : `${parsed.customerName || 'Repayment'} · ${parsed.amount === null ? 'Full balance' : formatINR(parsed.amount)}`
+            : 'Correction',
+        detail: parsed.kind === 'create'
+          ? `${parsed.items} · ${parsed.paymentType}`
+          : parsed.kind === 'repayment'
+            ? parsed.amount === null && !parsed.isFullSettlement
+              ? 'Choose a customer and enter the amount returned'
+              : 'Money returned / udhaar repayment'
+            : parsed.summary,
+        transcript,
+      };
+      setPendingVoiceEntries((prev) => [...prev, pendingCommand]);
+      return { ok: true, kind: 'pending', message: `Waiting for confirmation: ${pendingCommand.title}` };
     }
 
     if (parsed.kind === 'correction') {
@@ -945,14 +970,21 @@ export default function App() {
       };
     }
 
-    // 4. Create new entry
+    // 4. Save the accepted new entry.
     const entryId = generateValidEntryId();
     const nowIso = new Date().toISOString();
-
+    const newEntry: LedgerEntry = {
+      id: entryId,
+      customerName: parsed.customerName,
+      items: parsed.items,
+      amount: parsed.amount,
+      paymentType: parsed.paymentType,
+      createdAt: nowIso,
+      rawTranscript: transcript,
+    };
     const snapshot: UndoSnapshot = user && !user.uid.startsWith('local-')
       ? { cloudUserId: user.uid, createdEntryIds: [entryId] }
       : { localEntriesSnapshot: entries };
-
     if (user && !user.uid.startsWith('local-')) {
       void createLedgerEntry(user.uid, {
         id: entryId,
@@ -962,30 +994,28 @@ export default function App() {
         paymentType: parsed.paymentType,
         saleDate: nowIso,
         rawTranscript: transcript,
-      }).catch((err) => {
-        setSyncError(err instanceof Error ? err.message : String(err));
-      });
+      }).catch((err) => setSyncError(err instanceof Error ? err.message : String(err)));
     } else {
-      const newEntry: LedgerEntry = {
-        id: entryId,
-        customerName: parsed.customerName,
-        items: parsed.items,
-        amount: parsed.amount,
-        paymentType: parsed.paymentType,
-        createdAt: nowIso,
-        rawTranscript: transcript,
-      };
       setLocalEntries((prev) => [newEntry, ...prev]);
     }
-
     const summary = `${parsed.customerName} · ${formatINR(parsed.amount)} · ${parsed.paymentType}`;
     showUndoBanner(`दर्ज हुआ: ${summary}`, snapshot);
-
     return {
       ok: true,
       kind: 'create',
       message: summary,
     };
+  };
+
+  const handleAcceptPendingVoiceEntry = (id: string) => {
+    const command = pendingVoiceEntries.find((item) => item.id === id);
+    if (!command) return;
+    setPendingVoiceEntries((prev) => prev.filter((item) => item.id !== id));
+    handleProcessTranscript(command.transcript, true);
+  };
+
+  const handleDeclinePendingVoiceEntry = (id: string) => {
+    setPendingVoiceEntries((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleAddManualEntry = (data: {
@@ -1181,15 +1211,17 @@ export default function App() {
               </select>
             </div>
 
-            {/* Get Started / Profile Button */}
-            <button
-              type="button"
-              onClick={() => setShowGetStarted(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-xl border border-amber-300 bg-amber-50/90 text-amber-950 text-xs font-bold hover:bg-amber-100 transition-colors cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-700" />
-              <span>{t('setup_shop', currentLang)}</span>
-            </button>
+            {/* Get Started / Setup Shop Button (Shown only if NOT yet onboarded / set up) */}
+            {(!settings.isOnboarded || !user) && (
+              <button
+                type="button"
+                onClick={() => setShowGetStarted(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-xl border border-amber-300 bg-amber-50/90 text-amber-950 text-xs font-bold hover:bg-amber-100 transition-colors cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-700" />
+                <span>{t('setup_shop', currentLang)}</span>
+              </button>
+            )}
 
             {/* Auth Button */}
             {user ? (
@@ -1288,6 +1320,9 @@ export default function App() {
                 <VoiceConsole
                   entries={entries}
                   onProcessTranscript={handleProcessTranscript}
+                  pendingEntries={pendingVoiceEntries}
+                  onAcceptPending={handleAcceptPendingVoiceEntry}
+                  onDeclinePending={handleDeclinePendingVoiceEntry}
                   undoBanner={undoBanner}
                   onUndo={handleUndo}
                   warningToast={warningToast}

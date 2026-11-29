@@ -41,7 +41,8 @@ const DEVANAGARI_KEYWORD_MAP: Array<[RegExp, string]> = [
   [/कितना|कितने/g, 'kitna'],
   [/दिखाओ|बताओ/g, 'dikhao'],
   [/सब|सभी/g, 'sab'],
-  [/पूरा|सारा/g, 'poora'],
+  [/पूरा|पूरे|पूरी|सारा|सारे|सारी|तमाम/g, 'poora'],
+  [/पैसे|पैसा/g, 'paise'],
   [/का|के|की/g, 'ka'],
   [/ने/g, 'ne'],
   [/से/g, 'se'],
@@ -82,29 +83,8 @@ const SPOKEN_NUMBER_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bsaadhe\s+teen\s+sau\b/gi, '350'],
   [/\bsaadhe\s+chaar\s+sau\b/gi, '450'],
   [/\bsaadhe\s+paanch\s+sau\b/gi, '550'],
-  [/\b(?:ek|one|1)\s*haz[a]+r\b/gi, '1000'],
-  [/\b(?:do|two|2)\s*haz[a]+r\b/gi, '2000'],
-  [/\b(?:teen|three|3)\s*haz[a]+r\b/gi, '3000'],
-  [/\b(?:chaar|four|4)\s*haz[a]+r\b/gi, '4000'],
-  [/\b(?:paanch|five|5)\s*haz[a]+r\b/gi, '5000'],
-  [/\b(?:chhe|six|6)\s*haz[a]+r\b/gi, '6000'],
-  [/\b(?:saat|seven|7)\s*haz[a]+r\b/gi, '7000'],
-  [/\b(?:aath|eight|8)\s*haz[a]+r\b/gi, '8000'],
-  [/\b(?:nau|nine|9)\s*haz[a]+r\b/gi, '9000'],
-  [/\b(?:das|ten|10)\s*haz[a]+r\b/gi, '10000'],
-  [/\bdedh\s*haz[a]+r\b/gi, '1500'],
-  [/\bdhai\s*haz[a]+r\b/gi, '2500'],
-  [/\b(?:ek|one)\s+sau\b/gi, '100'],
-  [/\b(?:do|two)\s+sau\b/gi, '200'],
-  [/\b(?:teen|three)\s+sau\b/gi, '300'],
-  [/\b(?:chaar|four)\s+sau\b/gi, '400'],
-  [/\b(?:paanch|five)\s+sau\b/gi, '500'],
-  [/\b(?:chhe|six)\s+sau\b/gi, '600'],
-  [/\b(?:saat|seven)\s+sau\b/gi, '700'],
-  [/\b(?:aath|eight)\s+sau\b/gi, '800'],
-  [/\b(?:nau|nine)\s+sau\b/gi, '900'],
-  [/\bpachas\b/gi, '50'],
-  [/\bsau\b/gi, '100'],
+  [/\bdedh\s*(?:haz[a]+r|hajar)\b/gi, '1500'],
+  [/\bdhai\s*(?:haz[a]+r|hajar)\b/gi, '2500'],
 ];
 
 const UDHAAR_KEYWORDS = [
@@ -148,29 +128,52 @@ function escapeRegex(str: string): string {
 function normalizeTranscript(raw: string): string {
   let text = raw.trim();
 
-  // Strip thousands commas in numbers: e.g. "1,000" -> "1000" or "₹1,000" -> "₹1000"
+  // Strip thousands commas in numbers: e.g. "1,500" -> "1500", "1,00,000" -> "100000"
   text = text.replace(/(?<=\d),(?=\d)/g, '');
 
   text = text.replace(/[०-९]/g, (d) => DEVANAGARI_DIGITS[d] ?? d);
 
-  // Common Hindi numbers in Devanagari text
-  text = text.replace(/\b(?:एक|१)\b/g, ' 1 ');
-  text = text.replace(/\b(?:दो|२)\b/g, ' 2 ');
-  text = text.replace(/\b(?:तीन|३)\b/g, ' 3 ');
-  text = text.replace(/\b(?:चार|४)\b/g, ' 4 ');
-  text = text.replace(/\b(?:पांच|पाँच|५)\b/g, ' 5 ');
-  text = text.replace(/\b(?:छह|छः|६)\b/g, ' 6 ');
-  text = text.replace(/\b(?:सात|७)\b/g, ' 7 ');
-  text = text.replace(/\b(?:आठ|८)\b/g, ' 8 ');
-  text = text.replace(/\b(?:नौ|९)\b/g, ' 9 ');
-  text = text.replace(/\b(?:दस|१०)\b/g, ' 10 ');
-  text = text.replace(/\b(?:पचास|५०)\b/g, ' 50 ');
-  text = text.replace(/\b(?:डेढ़|डेढ)\b/g, ' dedh ');
-  text = text.replace(/\b(?:ढाई)\b/g, ' dhai ');
-  text = text.replace(/\b(?:साढ़े|साढे)\b/g, ' saadhe ');
-  text = text.replace(/\b(?:हज़ार|हजार|हजारा)\b/g, ' hazar ');
-  text = text.replace(/\b(?:सौ)\b/g, ' sau ');
-  text = text.replace(/\b(?:लाख)\b/g, ' lakh ');
+  // Common Hindi numbers in Devanagari text (No \b because JavaScript \b does NOT match Unicode Hindi word boundaries!)
+  const devanagariNumberReplacements: Array<[RegExp, string]> = [
+    [/एक/g, ' 1 '],
+    [/दो/g, ' 2 '],
+    [/तीन/g, ' 3 '],
+    [/चार/g, ' 4 '],
+    [/पांच|पाँच/g, ' 5 '],
+    [/छह|छः/g, ' 6 '],
+    [/सात/g, ' 7 '],
+    [/आठ/g, ' 8 '],
+    [/नौ/g, ' 9 '],
+    [/दस/g, ' 10 '],
+    [/ग्यारह/g, ' 11 '],
+    [/बारह/g, ' 12 '],
+    [/तेरह/g, ' 13 '],
+    [/चौदह/g, ' 14 '],
+    [/पंद्रह|पन्द्रह/g, ' 15 '],
+    [/सोलह/g, ' 16 '],
+    [/सत्रह/g, ' 17 '],
+    [/अट्ठारह|अठारह/g, ' 18 '],
+    [/उन्नीस/g, ' 19 '],
+    [/बीस/g, ' 20 '],
+    [/पच्चीस/g, ' 25 '],
+    [/तीस/g, ' 30 '],
+    [/चालीस/g, ' 40 '],
+    [/पचास/g, ' 50 '],
+    [/साठ/g, ' 60 '],
+    [/सत्तर/g, ' 70 '],
+    [/अस्सी/g, ' 80 '],
+    [/नब्बे/g, ' 90 '],
+    [/डेढ़|डेढ/g, ' dedh '],
+    [/ढाई/g, ' dhai '],
+    [/साढ़े|साढे/g, ' saadhe '],
+    [/हज़ार|हजार|हजारा/g, ' hazar '],
+    [/सौ/g, ' sau '],
+    [/लाख|लाखा/g, ' lakh '],
+  ];
+
+  for (const [pattern, replacement] of devanagariNumberReplacements) {
+    text = text.replace(pattern, replacement);
+  }
 
   // Common English & Hindi/Hinglish phrases for money returned / repayment / credit reset
   text = text.replace(
@@ -191,13 +194,113 @@ function normalizeTranscript(raw: string): string {
     text = text.replace(pattern, ` ${replacement} `);
   }
 
-  // Multiply digit + hazar/sau/lakh: e.g. "1 hazar" -> 1000, "5 hazar" -> 5000, "10 hazar" -> 10000
-  text = text.replace(/\b(\d+)\s*(?:haz[a]+r|hajar)\b/gi, (_, n) => String(parseInt(n, 10) * 1000));
-  text = text.replace(/\b(\d+)\s*sau\b/gi, (_, n) => String(parseInt(n, 10) * 100));
-  text = text.replace(/\b(\d+)\s*lakh\b/gi, (_, n) => String(parseInt(n, 10) * 100000));
+  // Spoken English compound numbers (e.g. "twelve hundred", "five thousand", "one thousand two hundred")
+  text = text.replace(/\b(?:one|1)\s*thousand\s*(?:and\s*)?(?:two|2)\s*hundred\b/gi, ' 1200 ');
+  text = text.replace(/\b(?:one|1)\s*thousand\s*(?:and\s*)?(?:five|5)\s*hundred\b/gi, ' 1500 ');
+  text = text.replace(/\btwelve\s*hundred\b/gi, ' 1200 ');
+  text = text.replace(/\bfifteen\s*hundred\b/gi, ' 1500 ');
+  text = text.replace(/\beleven\s*hundred\b/gi, ' 1100 ');
+  text = text.replace(/\bthirteen\s*hundred\b/gi, ' 1300 ');
+  text = text.replace(/\bfourteen\s*hundred\b/gi, ' 1400 ');
+  text = text.replace(/\bsixteen\s*hundred\b/gi, ' 1600 ');
+  text = text.replace(/\bseventeen\s*hundred\b/gi, ' 1700 ');
+  text = text.replace(/\beighteen\s*hundred\b/gi, ' 1800 ');
+  text = text.replace(/\bnineteen\s*hundred\b/gi, ' 1900 ');
+  text = text.replace(/\btwo\s*thousand\s*(?:and\s*)?(?:five|5)\s*hundred\b/gi, ' 2500 ');
+  text = text.replace(/\btwenty\s*five\s*hundred\b/gi, ' 2500 ');
 
-  // Standalone "hazar" / "hazaar" (like "sau" -> 100) -> 1000
-  text = text.replace(/\b(?:haz[a]+r|hajar)\b/gi, '1000');
+  // Standard English words for single & tens thousands
+  text = text.replace(/\bone\s*thousand\b/gi, ' 1000 ');
+  text = text.replace(/\btwo\s*thousand\b/gi, ' 2000 ');
+  text = text.replace(/\bthree\s*thousand\b/gi, ' 3000 ');
+  text = text.replace(/\bfour\s*thousand\b/gi, ' 4000 ');
+  text = text.replace(/\bfive\s*thousand\b/gi, ' 5000 ');
+  text = text.replace(/\bsix\s*thousand\b/gi, ' 6000 ');
+  text = text.replace(/\bseven\s*thousand\b/gi, ' 7000 ');
+  text = text.replace(/\beight\s*thousand\b/gi, ' 8000 ');
+  text = text.replace(/\bnine\s*thousand\b/gi, ' 9000 ');
+  text = text.replace(/\bten\s*thousand\b/gi, ' 10000 ');
+  text = text.replace(/\btwenty\s*thousand\b/gi, ' 20000 ');
+  text = text.replace(/\bthirty\s*thousand\b/gi, ' 30000 ');
+  text = text.replace(/\bforty\s*thousand\b/gi, ' 40000 ');
+  text = text.replace(/\bfifty\s*thousand\b/gi, ' 50000 ');
+
+  // English hundred words
+  text = text.replace(/\bone\s*hundred\b/gi, ' 100 ');
+  text = text.replace(/\btwo\s*hundred\b/gi, ' 200 ');
+  text = text.replace(/\bthree\s*hundred\b/gi, ' 300 ');
+  text = text.replace(/\bfour\s*hundred\b/gi, ' 400 ');
+  text = text.replace(/\bfive\s*hundred\b/gi, ' 500 ');
+  text = text.replace(/\bsix\s*hundred\b/gi, ' 600 ');
+  text = text.replace(/\bseven\s*hundred\b/gi, ' 700 ');
+  text = text.replace(/\beight\s*hundred\b/gi, ' 800 ');
+  text = text.replace(/\bnine\s*hundred\b/gi, ' 900 ');
+
+  // Special fractional expressions
+  text = text.replace(/\bdedh\s*(?:haz[a]+r|hajar)\b/gi, ' 1500 ');
+  text = text.replace(/\bdhai\s*(?:haz[a]+r|hajar)\b/gi, ' 2500 ');
+  text = text.replace(/\bdedh\s*sau\b/gi, ' 150 ');
+  text = text.replace(/\bdhai\s*sau\b/gi, ' 250 ');
+
+  // Romanized Hinglish base number words (MUST convert to digits BEFORE multiplier rules!)
+  // Order: compound tens first, then teens, then single digits, so "ikkees" doesn't match "ek"
+  const hinglishNumberReplacements: Array<[RegExp, string]> = [
+    [/\b(?:pachaas|pachas)\b/gi, ' 50 '],
+    [/\b(?:chalees|chalis)\b/gi, ' 40 '],
+    [/\b(?:paitees|paitis)\b/gi, ' 35 '],
+    [/\b(?:tees|tis)\b/gi, ' 30 '],
+    [/\b(?:pachees|pachis)\b/gi, ' 25 '],
+    [/\b(?:chaubees|chaubis)\b/gi, ' 24 '],
+    [/\b(?:teyees|teees|teis)\b/gi, ' 23 '],
+    [/\b(?:baaees|baais)\b/gi, ' 22 '],
+    [/\b(?:ikkees|ikkis)\b/gi, ' 21 '],
+    [/\b(?:bees|bis)\b/gi, ' 20 '],
+    [/\b(?:unnis|unnees)\b/gi, ' 19 '],
+    [/\b(?:athaarah|atthaarah|atharah)\b/gi, ' 18 '],
+    [/\b(?:satrah|satra)\b/gi, ' 17 '],
+    [/\b(?:solah|sola)\b/gi, ' 16 '],
+    [/\b(?:pandrah|pandra)\b/gi, ' 15 '],
+    [/\b(?:chaudah|chauda)\b/gi, ' 14 '],
+    [/\b(?:terah|tera)\b/gi, ' 13 '],
+    [/\b(?:barah|bara)\b/gi, ' 12 '],
+    [/\b(?:gyarah|gyara)\b/gi, ' 11 '],
+    [/\b(?:das|dus)\b/gi, ' 10 '],
+    [/\b(?:nau)\b/gi, ' 9 '],
+    [/\b(?:aath|ath)\b/gi, ' 8 '],
+    [/\b(?:saat)\b/gi, ' 7 '],
+    [/\b(?:chhe|chhah|che)\b/gi, ' 6 '],
+    [/\b(?:paanch|panch)\b/gi, ' 5 '],
+    [/\b(?:chaar|char)\b/gi, ' 4 '],
+    [/\b(?:teen)\b/gi, ' 3 '],
+    [/\b(?:do)\b/gi, ' 2 '],
+    [/\b(?:ek)\b/gi, ' 1 '],
+    [/\b(?:saath)\b/gi, ' 60 '],
+    [/\b(?:sattar)\b/gi, ' 70 '],
+    [/\b(?:assi)\b/gi, ' 80 '],
+    [/\b(?:nabbe)\b/gi, ' 90 '],
+  ];
+
+  for (const [pattern, replacement] of hinglishNumberReplacements) {
+    text = text.replace(pattern, replacement);
+  }
+
+  // English thousand & hundred multipliers: e.g. "50 thousand" -> 50000, "12 hundred" -> 1200
+  text = text.replace(/\b(\d+(?:\.\d+)?)\s*thousand\b/gi, (_, n) => String(Math.round(parseFloat(n) * 1000)));
+  text = text.replace(/\b(\d+)\s*hundred\b/gi, (_, n) => String(parseInt(n, 10) * 100));
+
+  // Multiply any number + lakh (supports 1 lakh, 2 lakh, 10 lakh, 1.5 lakh etc.)
+  text = text.replace(/\b(\d+(?:\.\d+)?)\s*lakh\b/gi, (_, n) => String(Math.round(parseFloat(n) * 100000)));
+
+  // Multiply any number + hazar (supports 1 hazar, 12 hazar, 15 hazar, 25 hazar, 50 hazar, 99 hazar)
+  text = text.replace(/\b(\d+(?:\.\d+)?)\s*(?:haz[a]+r|hajar)\b/gi, (_, n) => String(Math.round(parseFloat(n) * 1000)));
+
+  // Multiply any number + sau (e.g. "12 sau" -> 1200, "15 sau" -> 1500, "5 sau" -> 500)
+  text = text.replace(/\b(\d+)\s*sau\b/gi, (_, n) => String(parseInt(n, 10) * 100));
+
+  // Standalone units (only when not preceded by digits!)
+  text = text.replace(/\blakh\b/gi, ' 100000 ');
+  text = text.replace(/\b(?:haz[a]+r|hajar)\b/gi, ' 1000 ');
+  text = text.replace(/\bsau\b/gi, ' 100 ');
 
   for (const [pattern, replacement] of SPOKEN_NUMBER_REPLACEMENTS) {
     text = text.replace(pattern, replacement);
@@ -220,6 +323,38 @@ function toTitleCase(input: string): string {
       return word.charAt(0).toUpperCase() + word.slice(1);
     })
     .join(' ');
+}
+
+const CUSTOMER_NAME_FILLERS = new Set([
+  'rupee', 'rupees', 'rupaye', 'rupaya', 'rs', 'inr', 'da', 'se', 'sa',
+  'ne', 'ka', 'ki', 'ke', 'ko', 'ji', 'bhai', 'bhaiya', 'didi', 'aunty', 'uncle',
+  'customer', 'walkin', 'walk', 'cash', 'udhaar', 'udhar', 'credit', 'paid',
+  'returned', 'return', 'wapas', 'diye', 'diya', 'jama', 'have', 'has', 'been',
+  'aata', 'atta', 'chawal', 'rice', 'tel', 'oil', 'doodh', 'milk', 'bread',
+  'chai', 'tea', 'chini', 'cheeni', 'sugar', 'daal', 'dal', 'namak', 'salt',
+  'biscuit', 'biscuits', 'sabun', 'soap', 'saman', 'saaman', 'groceries',
+  'grocery', 'maggi', 'eggs', 'ande', 'paneer', 'dahi', 'ghee', 'chips', 'masala',
+]);
+
+function cleanCustomerName(candidate: string): string {
+  const words = candidate
+    .split(/\s+/)
+    .map((word) => word.replace(/^[,.'’\-]+|[,.'’\-]+$/g, ''))
+    .filter(Boolean)
+    .filter((word) => {
+      const key = word.toLowerCase().replace(/[^\u0900-\u097Fa-z]/g, '');
+      return key.length > 0 && !CUSTOMER_NAME_FILLERS.has(key);
+    });
+
+  // A short second token is usually a recognition artifact (for example, "Malika K").
+  // Keep a second name only when it has at least four letters/code points.
+  const nameParts = words.slice(0, 2).filter((word, index) => {
+    const letters = Array.from(word.replace(/[^\u0900-\u097Fa-z]/gi, ''));
+    return letters.length > 3 && (index === 0 || letters.length > 3);
+  });
+
+  if (nameParts.length === 0) return 'Walk-in Customer';
+  return toTitleCase(nameParts.join(' '));
 }
 
 function extractPaymentType(normalized: string): PaymentType | undefined {
@@ -441,7 +576,7 @@ function parseCorrection(
   if (nameCorrectionMatch) {
     const newName = nameCorrectionMatch[2] || nameCorrectionMatch[1];
     if (newName && !/^(udhaar|udhar|cash|nakad|karo|hai|credit)$/i.test(newName.trim())) {
-      updates.customerName = toTitleCase(newName.trim());
+      updates.customerName = cleanCustomerName(newName.trim());
       changedParts.push(`Name → ${updates.customerName}`);
     }
   }
@@ -473,13 +608,14 @@ function detectRepayment(
       lower
     );
   const hasPaidWord = /\b(?:paid|de\s+diye|wapas\s+diye|lauta\s+diye|lauta\s+diya|chuka\s+diye|jama\s+kiye)\b/i.test(lower);
+  const isRepaymentWindowRequest = /^(?:repayment|repay|return|returned|return\s+window|udhaar\s+wapas|udhar\s+wapas|wapas|vapas)$/i.test(lower.trim());
 
   const isFullSettlement =
-    /\b(?:poora|pura|saara|sara|full|complete|all)\s+(?:udhaar|udhar|baaki|baki|balance|hisab)?\b/i.test(
+    /\b(?:poora|pura|poore|pure|saara|sara|saare|sare|full|complete|all)\s*(?:udhaar|udhar|baaki|baki|balance|hisab|paise|paisa|rupaye|money)?\b/i.test(
       lower
     ) && (hasStrongRepaymentWord || hasPaidWord);
 
-  if (!hasStrongRepaymentWord && !hasPaidWord) return null;
+  if (!hasStrongRepaymentWord && !hasPaidWord && !isRepaymentWindowRequest) return null;
 
   // If someone says "Suresh paid 120 cash for doodh", that's a Cash sale unless they have no item words or used a strong repayment verb
   const hasShopItemWord =
@@ -491,7 +627,7 @@ function detectRepayment(
   }
 
   const { amount } = extractAmount(normalized);
-  if (amount === null && !isFullSettlement) return null;
+  if (amount === null && !isFullSettlement && !isRepaymentWindowRequest) return null;
 
   const matchedCustomer = findMatchingEntryHint(normalized, existingEntries);
   let customerName = matchedCustomer || '';
@@ -499,17 +635,18 @@ function detectRepayment(
   if (!customerName) {
     const nameMatch =
       normalized.match(
-        /^([\u0900-\u097Fa-zA-Z][\u0900-\u097Fa-zA-Z\s.'-]{1,28}?)[,\s]+(?:\d+|₹|rs|ne|se|paid|gave|settled|returned|repaid|cleared|wapas)/i
+        /^([\u0900-\u097Fa-zA-Z][\u0900-\u097Fa-zA-Z\s.'-]{1,28}?)[,\s]+(?:\d+|₹|rs|ne|se|ko|ka|ke|paid|gave|settled|returned|repaid|cleared|wapas|poora|pura|all|full)/i
       ) ||
       normalized.match(
-        /^([\u0900-\u097Fa-zA-Z][\u0900-\u097Fa-zA-Z\s.'-]{1,28}?)\s+(?:ne|se|paid|gave|settled|returned|repaid|cleared|\d)/i
+        /^([\u0900-\u097Fa-zA-Z][\u0900-\u097Fa-zA-Z\s.'-]{1,28}?)\s+(?:ne|se|ko|ka|ke|paid|gave|settled|returned|repaid|cleared|\d)/i
       );
 
     if (nameMatch && nameMatch[1]) {
       const candidate = nameMatch[1].trim();
-      const notNameWords = /^(wapas|diye|paid|returned|jama|rupaye|rupees|rs|cash|udhaar|udhar|have|has|been)$/i;
+      const notNameWords = /^(wapas|diye|paid|returned|jama|rupaye|rupees|rs|cash|udhaar|udhar|have|has|been|poora|pura|all|full)$/i;
       if (!notNameWords.test(candidate)) {
-        customerName = toTitleCase(candidate);
+        customerName = cleanCustomerName(candidate);
+        if (customerName === 'Walk-in Customer') customerName = '';
       }
     }
   }
@@ -616,11 +753,7 @@ function extractCustomerAndItems(
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (!customerName) {
-    customerName = 'Walk-in Customer';
-  } else {
-    customerName = toTitleCase(customerName);
-  }
+  customerName = cleanCustomerName(customerName);
 
   const formattedItems = itemsRaw ? toTitleCase(itemsRaw) : 'General Kirana Items';
 

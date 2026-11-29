@@ -6,6 +6,7 @@ import {
   Volume2,
   AlertCircle,
   CheckCircle2,
+  XCircle,
   RefreshCw,
   Radio,
   Undo2,
@@ -67,13 +68,20 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
 
 export interface ProcessTranscriptOutcome {
   ok: boolean;
-  kind: 'create' | 'correction' | 'repayment' | 'query' | 'unrecognized';
+  kind: 'create' | 'pending' | 'correction' | 'repayment' | 'query' | 'unrecognized';
   message: string;
 }
 
 export interface UndoBannerInfo {
   id: string;
   message: string;
+}
+
+export interface PendingVoiceCommand {
+  id: string;
+  title: string;
+  detail: string;
+  transcript: string;
 }
 
 interface VoiceConsoleProps {
@@ -85,6 +93,9 @@ interface VoiceConsoleProps {
   onDismissWarning: () => void;
   defaultLang?: SpeechLang;
   lang?: AppLanguage;
+  pendingEntries?: PendingVoiceCommand[];
+  onAcceptPending?: (id: string) => void;
+  onDeclinePending?: (id: string) => void;
 }
 
 const COUNTER_MODE_PAUSE_MS = 1500;
@@ -98,11 +109,15 @@ export function VoiceConsole({
   onDismissWarning,
   defaultLang = 'hi-IN',
   lang = 'hi',
+  pendingEntries = [],
+  onAcceptPending,
+  onDeclinePending,
 }: VoiceConsoleProps) {
   const [transcript, setTranscript] = useState('');
   const [speechLang, setSpeechLang] = useState<SpeechLang>(defaultLang);
   const [isListening, setIsListening] = useState(false);
   const [counterMode, setCounterMode] = useState(false);
+  const [showConfirmation, setShowConfirmation] = useState(false);
   const [status, setStatus] = useState<VoiceStatus>({ state: 'idle' });
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -134,6 +149,11 @@ export function VoiceConsole({
   useEffect(() => {
     onProcessRef.current = onProcessTranscript;
   }, [onProcessTranscript]);
+
+  useEffect(() => {
+    if (pendingEntries.length === 0) setShowConfirmation(false);
+    else if (!counterMode && !isListening) setShowConfirmation(true);
+  }, [pendingEntries.length, counterMode, isListening]);
 
   const speechSupported = useMemo(() => getSpeechRecognitionCtor() !== null, []);
   const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
@@ -196,6 +216,8 @@ export function VoiceConsole({
       setTranscript('');
       if (result.kind === 'query') {
         setStatus({ state: 'query', message: result.message });
+      } else if (result.kind === 'pending') {
+        setStatus({ state: 'updated', message: result.message });
       } else if (result.kind === 'correction' || result.kind === 'repayment') {
         setStatus({ state: 'updated', message: result.message });
       } else {
@@ -231,7 +253,9 @@ export function VoiceConsole({
   };
 
   const stopListening = (disableCounter = false) => {
+    const wasCounterMode = counterModeRef.current;
     keepListeningRef.current = false;
+    if (wasCounterMode && bufferedTextRef.current.trim()) flushCounterBuffer();
     clearPauseTimer();
     clearRestartTimer();
     if (disableCounter) {
@@ -246,6 +270,7 @@ export function VoiceConsole({
       }
     }
     setIsListening(false);
+    if (wasCounterMode) setShowConfirmation(true);
     setStatus({ state: 'idle' });
   };
 
@@ -292,7 +317,7 @@ export function VoiceConsole({
       setStatus({
         state: 'listening',
         message: useCounterMode
-          ? 'Counter Mode active — speak naturally, auto-logs after 1.5s pause'
+          ? 'Counter Mode active — each command is queued for review after a short pause'
           : speechLangRef.current === 'hi-IN'
             ? 'Listening (Hindi)... बोलिए'
             : 'Listening (Hinglish)... Speak now',
@@ -791,6 +816,48 @@ export function VoiceConsole({
           </div>
         </div>
       </div>
+
+      {showConfirmation && pendingEntries.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-3 sm:p-6"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setShowConfirmation(false);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="voice-confirmation-title"
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+          >
+            <header className="border-b border-slate-200 px-5 py-4 sm:px-6">
+              <h2 id="voice-confirmation-title" className="text-xl font-bold text-slate-900">Accept or Deny</h2>
+              <p className="mt-1 text-sm text-slate-600">
+                Review {pendingEntries.length === 1 ? 'this command' : `all ${pendingEntries.length} commands`}. Changes are applied only after you accept them.
+              </p>
+            </header>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 sm:p-6">
+              {pendingEntries.map((entry) => (
+                <article key={entry.id} className="rounded-xl border border-slate-200 p-4">
+                  <div className="mb-4">
+                    <p className="text-lg font-bold text-slate-900">{entry.title}</p>
+                    <p className="text-sm text-slate-600">{entry.detail}</p>
+                    <p className="mt-2 text-xs text-slate-500">Heard: “{entry.transcript}”</p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button type="button" onClick={() => onAcceptPending?.(entry.id)} className="flex min-h-14 items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-3 text-base font-bold text-white hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-800">
+                      <CheckCircle2 className="h-5 w-5" /> Accept
+                    </button>
+                    <button type="button" onClick={() => onDeclinePending?.(entry.id)} className="flex min-h-14 items-center justify-center gap-2 rounded-lg bg-rose-700 px-4 py-3 text-base font-bold text-white hover:bg-rose-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-800">
+                      <XCircle className="h-5 w-5" /> Deny
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
     </section>
   );
 }
